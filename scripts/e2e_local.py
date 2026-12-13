@@ -1,5 +1,6 @@
 # LOCAL ONLY. Run against a fresh local backend started with
 #   SEED_ADMIN_EMAIL=admin@accuratepowertech.local SEED_ADMIN_PASSWORD=ChangeMe@123 SEED_ADMIN_NAME="Rahul Admin"
+#   REGISTRATION_ENABLED=true JWT_SECRET=<any 32+ characters, e.g. from: openssl rand -hex 48>
 # then: python3 scripts/e2e_local.py   (creates roles, users, imports, quotations; checks rights, visibility and log filters)
 # Never point it at a real server: it creates demo users and data.
 """End-to-end check of Accurate Powertech against a LOCAL server: creates real data, verifies rules and filters."""

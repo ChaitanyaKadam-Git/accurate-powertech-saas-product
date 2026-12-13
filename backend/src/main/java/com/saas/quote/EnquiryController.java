@@ -24,6 +24,7 @@ public class EnquiryController {
     private final UserRepo users;
     private final QuotationRepo quotations;
     private final AuditService audit;
+    private final NumberingLock numbering;
 
     record Save(Long customerId, String businessLine, String title, BigDecimal capacity, String source, Long ownerId,
                 BigDecimal expectedValue, LocalDate nextFollowUp, String notes, String orderNo, LocalDate orderDate, BigDecimal orderValue,
@@ -278,6 +279,7 @@ public class EnquiryController {
     }
 
     private String nextRef(Long tenantId) {
+        numbering.lock(tenantId, NumberingLock.ENQUIRIES);   // two people saving at once must not both read the same highest number
         String prefix = "ENQ/" + LocalDate.now().getYear() + "/";
         int max = 0;
         for (String r : repo.findRefNos(tenantId, prefix + "%")) {

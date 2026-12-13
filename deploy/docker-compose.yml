@@ -29,6 +29,7 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS}
       PROXY_HOPS: ${PROXY_HOPS:-2}   # Caddy, then the frontend's nginx
       STORAGE: local
+      REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-false}   # true = anyone can create a company account
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
       SEED_ADMIN_NAME: ${SEED_ADMIN_NAME:-}

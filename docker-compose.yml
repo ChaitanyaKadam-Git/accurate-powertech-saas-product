@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: quotes
       POSTGRES_USER: quotes
-      POSTGRES_PASSWORD: ${DB_PASS}
+      POSTGRES_PASSWORD: ${DB_PASS:?copy .env.example to .env and set DB_PASS}
     volumes: [pgdata:/var/lib/postgresql/data]
   backend:
     build: ./backend
@@ -12,9 +12,10 @@ services:
       DB_URL: jdbc:postgresql://db:5432/quotes
       DB_USER: quotes
       DB_PASS: ${DB_PASS}
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?copy .env.example to .env and set JWT_SECRET (openssl rand -hex 48)}
       CORS_ORIGINS: http://localhost
       STORAGE: local
+      REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-false}
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
       SEED_ADMIN_NAME: ${SEED_ADMIN_NAME:-}

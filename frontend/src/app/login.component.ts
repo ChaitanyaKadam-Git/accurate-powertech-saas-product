@@ -1,4 +1,5 @@
-import { Component, inject } from '@angular/core';
+import { Component, OnInit, inject } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { AuthService, Signed } from './auth';
@@ -71,22 +72,33 @@ import { IconComponent } from './icon.component';
 
           @if (error) { <p class="error">{{ error }}</p> }
           <div><button class="big block" [disabled]="busy" (click)="submit()">{{ registering ? 'Create account' : 'Sign in' }}</button></div>
-          <button class="link" (click)="registering = !registering; error = ''">
-            {{ registering ? 'I already have an account' : 'Create a new company account' }}
-          </button>
+          @if (canRegister) {
+            <button class="link" (click)="registering = !registering; error = ''">
+              {{ registering ? 'I already have an account' : 'Create a new company account' }}
+            </button>
+          }
           @if (!registering) { <p class="hint">Employees: your administrator creates your account and gives you a temporary password.</p> }
         </div>
       </section>
     </div>
   `,
 })
-export class LoginComponent {
+export class LoginComponent implements OnInit {
+  private http = inject(HttpClient);
   private auth = inject(AuthService);
   private router = inject(Router);
   private brand = inject(BrandService);
   registering = false; show = false; logoOk = true; busy = false;
   email = ''; password = ''; company = ''; error = '';
   year = new Date().getFullYear();
+  canRegister = false;   // the server decides (REGISTRATION_ENABLED); hidden until it says yes
+
+  ngOnInit() {
+    this.http.get<{ registrationEnabled: boolean }>('/api/auth/config').subscribe({
+      next: c => { this.canRegister = c.registrationEnabled; if (!c.registrationEnabled) this.registering = false; },
+      error: () => { this.canRegister = false; },
+    });
+  }
 
   submit() {
     this.error = '';

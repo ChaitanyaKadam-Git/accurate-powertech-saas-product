@@ -18,8 +18,9 @@ spring:
   jackson.deserialization.fail-on-unknown-properties: false
 app:
   jwt:
-    secret: ${JWT_SECRET:change-me-change-me-change-me-change-me-32chars}
+    secret: ${JWT_SECRET:}   # required, at least 32 characters: the application does not start without it (JwtService)
     ttl-minutes: 480
+  registration-enabled: ${REGISTRATION_ENABLED:false}   # true lets anyone create a new company account from the sign-in page
   cors: ${CORS_ORIGINS:http://localhost:4200}
   proxy-hops: ${PROXY_HOPS:1}         # proxies in front of the backend (nginx or ALB = 1, ALB then nginx = 2); used for the IP in the activity log
   storage: ${STORAGE:local}          # local | s3

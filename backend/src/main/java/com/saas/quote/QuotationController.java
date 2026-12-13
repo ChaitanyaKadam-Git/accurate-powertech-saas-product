@@ -27,6 +27,7 @@ public class QuotationController {
     private final CustomerRepo customers;
     private final DocTemplateService docTemplates;
     private final DocTemplateRepo templateRepo;
+    private final NumberingLock numbering;
 
     record Summary(Long id, String docType, Long sourceId, String businessLine, Long enquiryId, Long customerId, String customerCode, String refNo, String clientName, String projectLocation, LocalDate quoteDate, BigDecimal total, String createdBy) {}
 
@@ -66,6 +67,7 @@ public class QuotationController {
     public Quotation create(@AuthenticationPrincipal AuthUser me, @RequestBody Quotation in) {
         Long tid = me.tenantId();
         validate(in);
+        assertRefFree(tid, in.getRefNo(), null);
         Quotation q = new Quotation();
         q.setOwnerId(tid);
         q.setCreatedBy(me.userId());
@@ -85,6 +87,7 @@ public class QuotationController {
         validate(in);
         Quotation q = own(id, me);
         String ref = q.getRefNo();
+        assertRefFree(me.tenantId(), in.getRefNo(), q.getId());   // before apply(): the next query would flush the new number
         apply(q, in, me.tenantId());
         if (in.getEnquiryId() != null && !in.getEnquiryId().equals(q.getEnquiryId())) q.setEnquiryId(enquiries.find(in.getEnquiryId(), me).getId());
         else if (in.getEnquiryId() == null) q.setEnquiryId(null);
@@ -192,6 +195,7 @@ public class QuotationController {
 
     /** QTN/<year>/<n>: one more than the highest number used this year, so deleting a statement never repeats a number. */
     private String nextRef(Long uid, DocType type) {
+        numbering.lock(uid, NumberingLock.STATEMENTS);   // two people saving at once must not both read the same highest number
         String prefix = type.prefix + "/" + LocalDate.now().getYear() + "/";
         int max = 0;
         for (String r : repo.findRefNos(uid, prefix + "%")) {
@@ -200,6 +204,14 @@ public class QuotationController {
         return prefix + (max + 1);
     }
 
+    /** A number typed into the form must not belong to another document of the company (id = the document being edited). */
+    private void assertRefFree(Long uid, String refNo, Long id) {
+        if (blank(refNo)) return;
+        String ref = refNo.trim();
+        numbering.lock(uid, NumberingLock.STATEMENTS);
+        if (repo.findIdsByRefNo(uid, ref).stream().anyMatch(x -> !x.equals(id)))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "The number " + ref + " is already used by another document. Leave the field empty to get the next free number.");
+    }
     /** Phone: digits only, at most 10. Capacity and GST cannot be negative. */
     private static void validate(Quotation in) {
         String ph = in.getPhone();
@@ -223,7 +235,7 @@ public class QuotationController {
         t.setShowLetter(in.isShowLetter());
         t.setPoNo(blank(in.getPoNo()) ? null : in.getPoNo().trim());
         t.setDueDate(in.getDueDate());
-        t.setRefNo(in.getRefNo());
+        t.setRefNo(blank(in.getRefNo()) ? null : in.getRefNo().trim());
         t.setQuoteDate(in.getQuoteDate() == null ? LocalDate.now() : in.getQuoteDate());
         t.setClientName(in.getClientName());
         t.setClientAddress(in.getClientAddress());
