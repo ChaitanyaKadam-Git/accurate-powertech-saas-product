@@ -33,11 +33,11 @@ import { ImagePickerComponent } from './image-picker.component';
         </div>
       </div>
       <div class="card">
-        <div class="card-h"><div><h3>Images</h3><p>Logo, default cover image and the system diagram used by new statements.</p></div></div>
+        <div class="card-h"><div><h3>Images</h3><p>Logo and default cover image used by new statements. The saved diagram is only offered in the quotation editor (button "Use saved company diagram"); it is never added automatically.</p></div></div>
         <div class="grid3">
           <image-picker label="Logo (top right of every page)" [key]="c.logoKey" (keyChange)="c.logoKey = $event" />
           <image-picker label="Default cover page image" [key]="c.coverImageKey" (keyChange)="c.coverImageKey = $event" />
-          <image-picker label="System description diagram" [key]="c.diagramImageKey" (keyChange)="c.diagramImageKey = $event" />
+          <image-picker label="Saved technical diagram (optional)" [key]="c.diagramImageKey" (keyChange)="c.diagramImageKey = $event" />
         </div>
       </div>
       </fieldset>

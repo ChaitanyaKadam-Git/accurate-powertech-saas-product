@@ -115,16 +115,27 @@ const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() 
               } @else {
                 <p class="hint">{{ g.value.kind === 'BOM' ? 'The item table from the Items section below is printed here.' : 'The price summary with GST is printed here.' }}</p>
               }
+              @if (isDiagramSection(g.value.title)) {
+                <p class="hint">Technical diagram: none is added automatically. Add one when this quotation needs it, replace it with another, or remove it. No image means no diagram in the PDF.</p>
+              }
               <div class="photos">
                 @for (k of g.value.imageKeys; track $index) {
                   <span class="thumb">
                     @if (previews[k]) { <img [src]="previews[k]" alt="Section photo" /> }
-                    <button type="button" class="link danger" (click)="removeImage(i, $index)">Remove</button>
+                    <span class="row">
+                      <label class="link" style="cursor:pointer">Replace
+                        <input type="file" accept="image/*" style="display:none" (change)="replaceImage($event, i, $index)" />
+                      </label>
+                      <button type="button" class="link danger" (click)="removeImage(i, $index)">Remove</button>
+                    </span>
                   </span>
                 }
-                <label class="filebtn">Add photos (select one or many)
+                <label class="filebtn">{{ isDiagramSection(g.value.title) ? 'Add technical diagram' : 'Add photos (select one or many)' }}
                   <input type="file" accept="image/*" multiple (change)="onSectionFiles($event, i)" />
                 </label>
+                @if (isDiagramSection(g.value.title) && savedDiagram && !(g.value.imageKeys ?? []).includes(savedDiagram)) {
+                  <button type="button" class="link" (click)="useSavedDiagram(i)">Use saved company diagram</button>
+                }
                 <label>Photos per row
                   <select formControlName="imageColumns">
                     <option [ngValue]="1">1</option><option [ngValue]="2">2</option><option [ngValue]="3">3</option>
@@ -238,6 +249,7 @@ export class QuoteFormComponent implements OnInit {
   paste = '';
   error = '';
   previews: Record<string, string> = {};
+  savedDiagram: string | null = null;   // the diagram saved under Settings; offered here, never added automatically
   catalog: CatalogEntry[] = [];
   previous: Summary[] = [];
   customers: Customer[] = [];
@@ -285,6 +297,10 @@ export class QuoteFormComponent implements OnInit {
   get total() { return this.subtotal + this.gst; }
 
   ngOnInit() {
+    this.api.company().subscribe({
+      next: c => { this.savedDiagram = c.diagramImageKey ?? null; if (this.savedDiagram) this.loadPreview(this.savedDiagram); },
+      error: () => (this.savedDiagram = null),
+    });
     this.api.catalog().subscribe(c => { this.history = c; this.mergeCatalog(); });
     this.api.customers().subscribe({ next: c => (this.customers = c), error: () => (this.customers = []) });
     this.api.products().subscribe({ next: p => (this.products = p), error: () => (this.products = []) });
@@ -347,6 +363,32 @@ export class QuoteFormComponent implements OnInit {
       },
       error: () => (this.error = 'A photo could not be uploaded. Use JPG or PNG files under 20 MB.'),
     }));
+  }
+
+  /** The "System Description" section carries the technical diagram. */
+  isDiagramSection(title: string | null | undefined) { return (title ?? '').toLowerCase().includes('system description'); }
+
+  /** Swaps one image for another in the same position. */
+  replaceImage(ev: Event, sectionIndex: number, imageIndex: number) {
+    const input = ev.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    this.api.upload(file).subscribe({
+      next: r => {
+        const c = this.sections.at(sectionIndex).get('imageKeys')!;
+        c.setValue(c.value.map((k: string, n: number) => (n === imageIndex ? r.key : k)));
+        this.loadPreview(r.key);
+      },
+      error: () => (this.error = 'The image could not be uploaded. Use JPG or PNG files under 20 MB.'),
+    });
+  }
+
+  useSavedDiagram(sectionIndex: number) {
+    if (!this.savedDiagram) return;
+    const c = this.sections.at(sectionIndex).get('imageKeys')!;
+    if (!c.value.includes(this.savedDiagram)) c.setValue([...c.value, this.savedDiagram]);
+    this.loadPreview(this.savedDiagram);
   }
 
   removeImage(sectionIndex: number, imageIndex: number) {
