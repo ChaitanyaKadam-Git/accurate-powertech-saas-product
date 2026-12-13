@@ -17,11 +17,10 @@ public class TemplateService {
         BusinessLine line = BusinessLine.of(q.getBusinessLine());
         boolean genset = line == BusinessLine.GENSET;
         Map<String, FixedSection> fx = sections.mapFor(uid, line);
-        AppUser u = users.findById(uid).orElseThrow();
         List<QuoteSection> out = new ArrayList<>();
 
         fixed(out, fx, "BRIEF", "PARAGRAPH", null);
-        fixed(out, fx, "SYSTEM", "PARAGRAPH", u.getDiagramImageKey());
+        fixed(out, fx, "SYSTEM", "PARAGRAPH", null);   // no diagram by default: it is added per quotation in the editor
         fixed(out, fx, "PROFILE", "BULLETS", null);
         add(out, "TEXT", genset ? "Scope of Supply" : "Scope of Work for Proposed Project", q.getScopeText(), "BULLETS", null);
         fixed(out, fx, "CLIENT_SCOPE", "BULLETS", null);

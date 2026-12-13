@@ -30,4 +30,13 @@ app:
     admin-password: ${SEED_ADMIN_PASSWORD:}
     admin-name: ${SEED_ADMIN_NAME:}
     company-name: ${SEED_COMPANY_NAME:Accurate Powertech}
+  pdf:                               # quotation PDF (QuotationPdfRenderer)
+    tagline: ${PDF_TAGLINE:First in Trust}                                     # cover footer; leave empty to hide
+    closing-line: ${PDF_CLOSING_LINE:Integrity, Consistency, and Long-term Vision}   # thank-you page
+    thank-you-page: ${PDF_THANK_YOU_PAGE:true}
+    generation:                      # solar only: "Indicative Generation & Environmental Impact" chapter
+      enabled: ${PDF_GENERATION_ENABLED:true}
+      yield-kwh-per-kwp: ${PDF_YIELD_KWH_PER_KWP:1450}         # annual kWh per kWp for the site region
+      emission-kg-per-kwh: ${PDF_EMISSION_KG_PER_KWH:0.71}     # grid CO2 emission factor
+      tree-kg-co2-per-year: ${PDF_TREE_KG_CO2:21}              # CO2 absorbed by one tree per year
 management.endpoints.web.exposure.include: health
