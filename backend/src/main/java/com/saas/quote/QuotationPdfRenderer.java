@@ -68,6 +68,10 @@ public class QuotationPdfRenderer {
     /** One lettered chapter: a section of the quotation, or the generated generation / impact page. */
     private record Chapter(String title, QuoteSection section, boolean generation) {}
 
+    /** Where section content is written: straight into the document, or into a block that is kept together on one page. */
+    @FunctionalInterface
+    private interface Sink { void add(Element e) throws Exception; }
+
     // ---------------------------------------------------------------------------------------------------------------
     // entry point
     // ---------------------------------------------------------------------------------------------------------------
@@ -136,30 +140,41 @@ public class QuotationPdfRenderer {
         d.newPage();
         if (q.isShowLetter()) { letter(d, q, u); d.newPage(); }
 
+        Sink doc = d::add;
         for (int i = 0; i < chapters.size(); i++) {
             Chapter ch = chapters.get(i);
-            boolean bom = ch.section() != null && "BOM".equals(ch.section().getKind());
-            boolean offer = ch.section() != null && "OFFER".equals(ch.section().getKind());
-            if (bom || ch.generation()) d.newPage();
-            // the offer is never split: it needs about 330 pt, otherwise it moves whole to the next page.
-            // Other chapters only need room for the heading plus a few lines.
-            else if (w.getVerticalPosition(true) - d.bottom() < (offer ? 330 : 130)) d.newPage();
-            d.add(head(letter(i), ch.title()));
-            collect.put(i, w.getPageNumber());
-            if (ch.generation()) generation(d, q);
-            else {
-                QuoteSection s = ch.section();
-                boolean photosDone = false;
-                switch (s.getKind()) {
-                    case "BOM" -> bom(d, q);
-                    case "OFFER" -> offer(d, q);
-                    default -> photosDone = textSection(d, s, q);
-                }
-                if (!photosDone) images(d, s.getImageKeys(), s.getImageColumns());
+            QuoteSection sec = ch.section();
+            String kind = sec == null ? "" : sec.getKind();
+            boolean bom = "BOM".equals(kind), offer = "OFFER".equals(kind);
+            final int idx = i;
+            Runnable startedOnThisPage = () -> collect.put(idx, w.getPageNumber());   // fires when the heading is really drawn
+            boolean last = i == chapters.size() - 1;
+
+            if (bom || offer || ch.generation()) {
+                // chapters with their own page rules (bill + price page, generation page)
+                if (bom || ch.generation()) d.newPage();
+                // the offer is never split: it needs about 330 pt, otherwise it moves whole to the next page
+                else if (w.getVerticalPosition(true) - d.bottom() < 330) d.newPage();
+                d.add(head(letter(i), ch.title(), false, startedOnThisPage));
+                if (ch.generation()) generation(d, q);
+                else if (bom) bom(d, q);
+                else offer(d, q);
+                if (sec != null) images(doc, sec.getImageKeys(), sec.getImageColumns(), false);
+                if (offer && !last) d.newPage();   // the bill page is dedicated: the next chapter starts on a fresh page
+                if (last) signOff(doc, q, u);
+            } else {
+                // text chapter: heading, text and photos are built as one block. If the block fits on a page it is never
+                // split (it moves whole to the next page); only a block taller than a page is allowed to continue.
+                List<Element> parts = new ArrayList<>();
+                Sink block = parts::add;
+                parts.add(head(letter(i), ch.title(), true, startedOnThisPage));
+                parts.add(spacer(8));
+                textSection(block, sec, q);
+                if (last) signOff(block, q, u);
+                keepTogether(d, parts);
             }
-            if (offer && i < chapters.size() - 1) d.newPage();   // the bill page is dedicated: the next chapter starts on a fresh page
         }
-        signOff(d, q, u);
+        if (chapters.isEmpty()) signOff(doc, q, u);
 
         if (thankYouPage) {
             d.newPage();
@@ -276,9 +291,8 @@ public class QuotationPdfRenderer {
         // prepared for / prepared by
         PdfPTable cards = table(3, 1f, 0.06f, 1f);
         cards.setTotalWidth(CW);
-        String attn = "";
-        if (!blank(q.getContactPerson()) || !blank(q.getPhone()))
-            attn = "Kind Attn: " + (blank(q.getContactPerson()) ? "" : q.getContactPerson()) + (blank(q.getContactPerson()) || blank(q.getPhone()) ? "" : "  \u00B7  ") + s(q.getPhone());
+        String attn = join("  \u00B7  ", sameAsClient(q) || blank(q.getContactPerson()) ? "" : "Kind Attn: " + q.getContactPerson(),
+                blank(q.getPhone()) ? "" : "Phone: " + q.getPhone());
         String signer = pick(q.getSignatoryName(), u.getSignatoryName());
         String signerTitle = pick(q.getSignatoryTitle(), u.getSignatoryTitle());
         String by = blank(signer) ? "" : signer + (blank(signerTitle) ? "" : "  \u00B7  " + signerTitle);
@@ -415,6 +429,7 @@ public class QuotationPdfRenderer {
         PdfPCell dt = plain(new Phrase("Date: " + date.format(DATE), bodyB(10, NAVY)));
         dt.setHorizontalAlignment(Element.ALIGN_RIGHT);
         top.addCell(ref); top.addCell(dt);
+        top.setSpacingAfter(12);
         d.add(top);
 
         d.add(para("To,", popB(10, GREEN), 14, 2));
@@ -423,8 +438,9 @@ public class QuotationPdfRenderer {
         to.add(new Chunk(s(q.getClientAddress()), body(11, NAVY)));
         to.setSpacingAfter(5);
         d.add(to);
-        if (!blank(q.getContactPerson()) || !blank(q.getPhone()))
-            d.add(para("Mr./Ms. " + s(q.getContactPerson()) + (blank(q.getPhone()) ? "" : "  \u00B7  Phone: " + q.getPhone()), body(10.5f, TEXT), 14, 12));
+        String contactLine = join("  \u00B7  ", sameAsClient(q) || blank(q.getContactPerson()) ? "" : "Mr./Ms. " + q.getContactPerson(),
+                blank(q.getPhone()) ? "" : "Phone: " + q.getPhone());
+        if (!blank(contactLine)) d.add(para(contactLine, body(10.5f, TEXT), 14, 12));
 
         String subject = gen
                 ? "Offer for supply, installation and commissioning of a " + kw(q) + " kVA diesel generator set at " + s(q.getProjectLocation()) + "."
@@ -471,10 +487,32 @@ public class QuotationPdfRenderer {
     // chapter heading and text sections
     // ---------------------------------------------------------------------------------------------------------------
 
-    private PdfPTable head(String letter, String title) {
+    /** Puts the parts into one cell of a keep-together table: the block stays on a single page when it fits on one. */
+    private void keepTogether(Document d, List<Element> parts) throws Exception {
+        PdfPTable outer = table(1);
+        outer.setKeepTogether(true);
+        PdfPCell c = new PdfPCell();
+        c.setBorder(Rectangle.NO_BORDER);
+        c.setPadding(0);
+        c.setPaddingTop(14);
+        for (Element e : parts) c.addElement(e);
+        outer.addCell(c);
+        d.add(outer);
+    }
+
+    private static Paragraph spacer(float height) {
+        Paragraph p = new Paragraph(" ", body(1, WHITE));
+        p.setLeading(height);
+        return p;
+    }
+
+    /**
+     * Chapter heading. {@code inside} = it is part of a kept-together block (no outer spacing);
+     * {@code onDrawn} runs when the heading is drawn, which is how the contents page learns the real page number.
+     */
+    private PdfPTable head(String letter, String title, boolean inside, Runnable onDrawn) {
         PdfPTable t = table(2, 5.7f, 94.3f);
-        t.setSpacingBefore(14);
-        t.setSpacingAfter(8);
+        if (!inside) { t.setSpacingBefore(14); t.setSpacingAfter(8); }
         t.setKeepTogether(true);
         PdfPCell b = new PdfPCell(new Phrase(letter, mont(12, WHITE)));
         b.setBorder(Rectangle.BOTTOM);
@@ -488,6 +526,7 @@ public class QuotationPdfRenderer {
             cb.saveState(); cb.setColorFill(GREEN);
             cb.roundRectangle(pos.getLeft(), pos.getBottom() + 3, pos.getWidth(), pos.getHeight() - 3, 6); cb.fill();
             cb.restoreState();
+            if (onDrawn != null) onDrawn.run();
         });
         PdfPCell c = new PdfPCell(new Phrase(title, mont(title.length() > 50 ? 11 : 12.5f, NAVY)));
         c.setBorder(Rectangle.BOTTOM);
@@ -501,19 +540,20 @@ public class QuotationPdfRenderer {
         return t;
     }
 
-    /** @return true when the section's photos were already printed inside the section (the technical diagram). */
-    private boolean textSection(Document d, QuoteSection sec, Quotation q) throws Exception {
+    /** Text, table or payment content of one section, followed by its photos. */
+    private void textSection(Sink d, QuoteSection sec, Quotation q) throws Exception {
         String text = fill(sec.getContent(), q);
         String title = s(sec.getTitle()).toLowerCase();
+        boolean systemDescription = title.contains("system description");
         if ("PARAGRAPH".equals(sec.getStyle())) {
-            // "System Description": the technical diagram is whatever image was added to this section in the quotation editor.
-            // No image, no diagram. With an image it is printed full width after the first paragraph.
-            if (title.contains("system description") && !sec.getImageKeys().isEmpty()) {
+            // "System Description": the technical diagram is whatever image was added to this section in the quotation
+            // editor (no image = no diagram). It is shown whole (not cropped) after the first paragraph.
+            if (systemDescription && !sec.getImageKeys().isEmpty()) {
                 List<String> ls = lines(text);
                 if (!ls.isEmpty()) d.add(para(ls.get(0), body(10.5f, TEXT), 15, 7));
-                images(d, sec.getImageKeys(), 1);
+                images(d, sec.getImageKeys(), 1, true);
                 for (int i = 1; i < ls.size(); i++) d.add(para(ls.get(i), body(10.5f, TEXT), 15, 7));
-                return true;
+                return;
             }
             paragraphs(d, text);
         } else if ("TABLE".equals(sec.getStyle())) {
@@ -525,10 +565,10 @@ public class QuotationPdfRenderer {
         } else {
             bullets(d, text);
         }
-        return false;
+        images(d, sec.getImageKeys(), sec.getImageColumns(), false);
     }
 
-    private void bullets(Document d, String text) throws Exception {
+    private void bullets(Sink d, String text) throws Exception {
         for (String line : lines(text)) {
             Paragraph p = new Paragraph(15);
             p.add(new Chunk("\u2022  ", bodyB(12, GREEN)));
@@ -540,13 +580,13 @@ public class QuotationPdfRenderer {
         }
     }
 
-    private void paragraphs(Document d, String text) throws Exception {
+    private void paragraphs(Sink d, String text) throws Exception {
         for (String line : lines(text)) d.add(para(line, body(10.5f, TEXT), 15, 7));
     }
 
 
     /** "Topic | Details" per line, as a numbered table. A line without "|" is a details cell on its own. */
-    private void termsTable(Document d, String text) throws Exception {
+    private void termsTable(Sink d, String text) throws Exception {
         PdfPTable t = table(3, 6f, 24f, 70f);
         t.setHeaderRows(1);
         t.addCell(th("Sr.", Element.ALIGN_CENTER)); t.addCell(th("Topic", Element.ALIGN_LEFT)); t.addCell(th("Details", Element.ALIGN_LEFT));
@@ -555,6 +595,8 @@ public class QuotationPdfRenderer {
             String topic = "", detail = line;
             int p = line.indexOf('|');
             if (p >= 0) { topic = line.substring(0, p).trim(); detail = line.substring(p + 1).trim(); }
+            // an unfilled "[Add ... under Settings]" placeholder must not reach the client
+            if (detail.startsWith("[") && detail.endsWith("]")) continue;
             boolean z = n % 2 == 1;
             n++;
             t.addCell(td(new Phrase(String.valueOf(n), bodyB(9.5f, NAVY)), Element.ALIGN_CENTER, z));
@@ -573,7 +615,7 @@ public class QuotationPdfRenderer {
      * work order") are drawn as a split bar plus milestone rows. Returns false when a line has no percentage, so the
      * section is printed as plain bullets instead.
      */
-    private boolean payment(Document d, String text) throws Exception {
+    private boolean payment(Sink d, String text) throws Exception {
         List<String[]> rows = new ArrayList<>();     // label, percentage, description
         int n = 0;
         for (String line : lines(text)) {
@@ -640,7 +682,7 @@ public class QuotationPdfRenderer {
     }
 
     /** Inclusions as tick cards, two per row. */
-    private void inclusions(Document d, String text) throws Exception {
+    private void inclusions(Sink d, String text) throws Exception {
         List<String> ls = lines(text);
         PdfPTable t = table(3, 1f, 0.05f, 1f);
         t.setSpacingAfter(4);
@@ -862,38 +904,67 @@ public class QuotationPdfRenderer {
     // photos and sign-off
     // ---------------------------------------------------------------------------------------------------------------
 
-    /** Photos under a section, in a grid of 1 to 3 per row. */
-    private void images(Document d, List<String> keys, int cols) throws Exception {
+    /**
+     * Photos under a section as a neat grid of tiles that all have the same fixed size (like a brochure):
+     * 1 photo = full width, otherwise 2 or 3 per row as chosen in the editor. Photos are cropped to fill their tile.
+     * A technical diagram ({@code diagram}) is shown whole instead, centred on a light panel, so nothing is cut off.
+     */
+    private void images(Sink d, List<String> keys, int cols, boolean diagram) throws Exception {
         if (keys == null || keys.isEmpty()) return;
-        cols = Math.max(1, Math.min(3, cols));
-        PdfPTable t = table(cols);
-        t.setSpacingBefore(6);
-        t.setSpacingAfter(6);
-        float maxW = CW / cols - 14, maxH = cols == 1 ? 300 : 220;
-        int n = 0;
-        for (String k : keys) {
-            PdfPCell c = new PdfPCell();
-            c.setBorder(Rectangle.NO_BORDER);
-            c.setPadding(4);
-            try {
-                Image im = Image.getInstance(storage.load(k));
-                im.scaleToFit(maxW, maxH);
-                im.setAlignment(Image.MIDDLE);
-                c.addElement(im);
-            } catch (Exception ignored) { /* skip a missing photo */ }
-            t.addCell(c);
-            n++;
+        List<Image> imgs = new ArrayList<>();
+        for (String k : keys) { Image im = loadImage(k); if (im != null) imgs.add(im); }
+        if (imgs.isEmpty()) return;
+        int c = (imgs.size() == 1 || diagram) ? 1 : Math.max(1, Math.min(3, cols));
+        float tile = c == 1 ? (diagram ? 230f : 215f) : c == 2 ? 150f : 108f;
+        float[] ws = new float[c * 2 - 1];
+        for (int i = 0; i < ws.length; i++) ws[i] = i % 2 == 0 ? 1f : 0.04f;
+        PdfPTable t = table(ws.length, ws);
+        t.setSpacingBefore(4);
+        int slots = (imgs.size() + c - 1) / c * c;
+        for (int i = 0; i < slots; i++) {
+            if (i < imgs.size()) {
+                PdfPCell cell = new PdfPCell(new Phrase(""));
+                cell.setBorder(Rectangle.NO_BORDER);
+                cell.setFixedHeight(tile + 8);               // 8 pt below each row is the gap between rows
+                cell.setCellEvent(photoEvent(imgs.get(i), diagram));
+                t.addCell(cell);
+            } else {
+                PdfPCell empty = plain(new Phrase(""));
+                empty.setFixedHeight(tile + 8);
+                t.addCell(empty);
+            }
+            if (i % c != c - 1) t.addCell(gap());
         }
-        while (n % cols != 0) { t.addCell(plain(new Phrase(""))); n++; }
         d.add(t);
     }
 
-    private void signOff(Document d, Quotation q, AppUser u) throws Exception {
+    private PdfPCellEvent photoEvent(Image img, boolean contain) {
+        return (cell, pos, cv) -> {
+            PdfContentByte cb = cv[PdfPTable.BACKGROUNDCANVAS];
+            float x = pos.getLeft(), y = pos.getBottom() + 8, w = pos.getWidth(), h = pos.getHeight() - 8;
+            cb.saveState();
+            cb.roundRectangle(x, y, w, h, 8);
+            cb.clip();
+            cb.newPath();
+            if (contain) { cb.setColorFill(ICE); cb.rectangle(x, y, w, h); cb.fill(); }
+            float pad = contain ? 8 : 0, bw = w - 2 * pad, bh = h - 2 * pad;
+            float scale = contain ? Math.min(bw / img.getWidth(), bh / img.getHeight()) : Math.max(bw / img.getWidth(), bh / img.getHeight());
+            float iw = img.getWidth() * scale, ih = img.getHeight() * scale;
+            try {
+                img.scaleAbsolute(iw, ih);
+                img.setAbsolutePosition(x + (w - iw) / 2, y + (h - ih) / 2);
+                cb.addImage(img);
+            } catch (Exception ignored) { /* a bad photo must not break the PDF */ }
+            cb.restoreState();
+        };
+    }
+
+    private void signOff(Sink d, Quotation q, AppUser u) throws Exception {
         String name = pick(q.getSignatoryName(), u.getSignatoryName()), title = pick(q.getSignatoryTitle(), u.getSignatoryTitle());
         String phone = pick(q.getSignatoryPhone(), u.getSignatoryPhone());
+        d.add(spacer(16));
         PdfPTable t = table(1);
         t.setKeepTogether(true);
-        t.setSpacingBefore(16);
         PdfPCell c = new PdfPCell();
         c.setBorder(Rectangle.LEFT);
         c.setBorderColorLeft(GREEN);
@@ -915,6 +986,8 @@ public class QuotationPdfRenderer {
     private static String s(String v) { return v == null ? "" : v; }
     private static String pick(String a, String b) { return blank(a) ? s(b) : a; }
     private static String letter(int i) { return i < 26 ? String.valueOf((char) ('A' + i)) : String.valueOf(i + 1); }
+    /** True when the contact person is just the client name again (so it is not printed twice). */
+    private static boolean sameAsClient(Quotation q) { return s(q.getContactPerson()).trim().equalsIgnoreCase(s(q.getClientName()).trim()); }
     private static boolean genset(Quotation q) { return BusinessLine.of(q.getBusinessLine()) == BusinessLine.GENSET; }
     private static String kw(Quotation q) { return q.getCapacityKw() == null ? "" : q.getCapacityKw().stripTrailingZeros().toPlainString(); }
 
