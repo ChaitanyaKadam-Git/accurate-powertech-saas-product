@@ -544,17 +544,7 @@ public class QuotationPdfRenderer {
     private void textSection(Sink d, QuoteSection sec, Quotation q) throws Exception {
         String text = fill(sec.getContent(), q);
         String title = s(sec.getTitle()).toLowerCase();
-        boolean systemDescription = title.contains("system description");
         if ("PARAGRAPH".equals(sec.getStyle())) {
-            // "System Description": the technical diagram is whatever image was added to this section in the quotation
-            // editor (no image = no diagram). It is shown whole (not cropped) after the first paragraph.
-            if (systemDescription && !sec.getImageKeys().isEmpty()) {
-                List<String> ls = lines(text);
-                if (!ls.isEmpty()) d.add(para(ls.get(0), body(10.5f, TEXT), 15, 7));
-                images(d, sec.getImageKeys(), 1, true);
-                for (int i = 1; i < ls.size(); i++) d.add(para(ls.get(i), body(10.5f, TEXT), 15, 7));
-                return;
-            }
             paragraphs(d, text);
         } else if ("TABLE".equals(sec.getStyle())) {
             termsTable(d, text);
@@ -565,6 +555,7 @@ public class QuotationPdfRenderer {
         } else {
             bullets(d, text);
         }
+        // every section (System Description included): all the text first, then the photos as one tidy row of tiles
         images(d, sec.getImageKeys(), sec.getImageColumns(), false);
     }
 
@@ -915,7 +906,7 @@ public class QuotationPdfRenderer {
         for (String k : keys) { Image im = loadImage(k); if (im != null) imgs.add(im); }
         if (imgs.isEmpty()) return;
         int c = (imgs.size() == 1 || diagram) ? 1 : Math.max(1, Math.min(3, cols));
-        float tile = c == 1 ? (diagram ? 230f : 215f) : c == 2 ? 150f : 108f;
+        float tile = c == 1 ? 190f : c == 2 ? 150f : 108f;
         float[] ws = new float[c * 2 - 1];
         for (int i = 0; i < ws.length; i++) ws[i] = i % 2 == 0 ? 1f : 0.04f;
         PdfPTable t = table(ws.length, ws);
