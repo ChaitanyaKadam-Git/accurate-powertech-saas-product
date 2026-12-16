@@ -51,7 +51,7 @@ public class AccessService {
             Role r = new Role();
             r.setTenantId(tenantId); r.setName("Manager"); r.setDescription("Works on every quotation and master record");
             r.setQuotationScope("ALL");
-            for (AppModule m : AppModule.values()) if (!m.adminOnly) for (Right x : m.rights) r.getRights().add(AppModule.key(m, x));
+            for (AppModule m : AppModule.values()) if (m.grantedByDefault()) for (Right x : m.rights) r.getRights().add(AppModule.key(m, x));
             roles.save(r);
         }
         if (roles.findByTenantIdAndNameIgnoreCase(tenantId, "Sales Executive").isEmpty()) {

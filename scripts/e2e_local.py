@@ -157,7 +157,7 @@ s, spare = call("POST", "/admin/roles", ADMIN, {"name": "Spare", "quotationScope
 print("\n== Rights grid follows the menu")
 s, mods = call("GET", "/admin/modules", ADMIN)
 check("modules in menu order with menu names", s == 200 and [m["label"] for m in mods] == ["Users & Grant access", "Roles & rights", "Activity log", "Enquiries", "Statements",
-      "Statement PDF", "Revision history", "Products", "Parts", "Customers", "Templates", "Company details", "Email", "WhatsApp"], [m["label"] for m in mods] if s == 200 else s)
+      "Statement PDF", "Revision history", "Rental contracts", "Products", "Parts", "Customers", "Templates", "Genset fleet", "Company details", "Email", "WhatsApp"], [m["label"] for m in mods] if s == 200 else s)
 check("menu groups", [m["group"] for m in mods][:4] == ["Administration"] * 3 + ["Workspace"] and {m["group"] for m in mods} == {"Administration", "Workspace", "Masters", "Settings", "Communication"})
 check("screens not built yet are marked", {m["key"] for m in mods if not m["ready"]} == {"REVISIONS", "EMAIL", "WHATSAPP"})
 mgr_rights = set(next(r for r in call("GET", "/admin/roles", ADMIN)[1] if r["name"] == "Manager")["rights"])
@@ -715,6 +715,52 @@ for doc, name in ((pi, "proforma"), (inv, "invoice")):
     check(f"{name} PDF generated", s == 200 and pdf[:4] == b"%PDF")
     out = _os.environ.get("E2E_PDF_DIR")
     if out: open(f"{out}/{name}.pdf", "wb").write(pdf)
+
+# ---------------------------------------------------------------- rental phase 1
+print("\n== Genset fleet")
+def grant(email, keys):
+    uid = people[email]["id"]
+    det = call("GET", f"/admin/users/{uid}", ADMIN)[1]
+    return call("PUT", f"/admin/users/{uid}/permissions", ADMIN, {"rights": sorted(set(det["permissions"]) | set(keys))})
+mep = set(call("GET", "/me", PRIYA)[1]["permissions"])
+check("Manager of a new company gets no fleet or rental rights", not any(k.startswith(("FLEET:", "RENTALS:")) for k in mep), sorted(mep))
+mea = set(call("GET", "/me", AMIT)[1]["permissions"])
+check("Sales exec (products and enquiries rights) has no fleet or rental rights", "PRODUCTS:VIEW" in mea and "ENQUIRIES:VIEW" in mea
+      and not any(k.startswith(("FLEET:", "RENTALS:")) for k in mea))
+check("no FLEET right: list refused (403)", call("GET", "/gensets", AMIT)[0] == 403)
+check("no FLEET right: create refused (403)", call("POST", "/gensets", AMIT, {"code": "X", "kva": 10})[0] == 403)
+s, dg1 = call("POST", "/gensets", ADMIN, {"code": "DG-001", "serialNo": "KOEL-77881", "make": "Kirloskar", "model": "KG1-125WS", "kva": 125, "phase": "THREE",
+                                           "tankLitres": 180, "yearOfManufacture": 2023, "location": "Bhosari yard"})
+check("admin adds a genset, status AVAILABLE", s == 200 and dg1["status"] == "AVAILABLE" and dg1["code"] == "DG-001" and dg1["active"] is True, (s, dg1))
+check("duplicate code refused (case-insensitive)", call("POST", "/gensets", ADMIN, {"code": "dg-001", "kva": 62.5})[0] == 400)
+check("duplicate serial number refused", call("POST", "/gensets", ADMIN, {"code": "DG-00X", "serialNo": "koel-77881", "kva": 62.5})[0] == 400)
+check("blank code refused", call("POST", "/gensets", ADMIN, {"code": " ", "kva": 62.5})[0] == 400)
+check("kVA of zero refused", call("POST", "/gensets", ADMIN, {"code": "DG-00Y", "kva": 0})[0] == 400)
+check("unknown phase refused", call("POST", "/gensets", ADMIN, {"code": "DG-00Y", "kva": 10, "phase": "FOUR"})[0] == 400)
+s, up = call("PUT", f"/gensets/{dg1['id']}", ADMIN, {**dg1, "location": "Chakan yard", "status": "ON_RENT", "hourMeter": 999})
+check("edit keeps status and hour meter", s == 200 and up["location"] == "Chakan yard" and up["status"] == "AVAILABLE" and not up.get("hourMeter"), (s, up))
+s, st = call("POST", f"/gensets/{dg1['id']}/status", ADMIN, {"status": "IN_SERVICE"})
+check("status set to IN_SERVICE by hand", s == 200 and st["status"] == "IN_SERVICE", (s, st))
+check("status ON_RENT by hand refused (409)", call("POST", f"/gensets/{dg1['id']}/status", ADMIN, {"status": "ON_RENT"})[0] == 409)
+check("status RESERVED by hand refused (409)", call("POST", f"/gensets/{dg1['id']}/status", ADMIN, {"status": "RESERVED"})[0] == 409)
+check("unknown status refused (400)", call("POST", f"/gensets/{dg1['id']}/status", ADMIN, {"status": "LOST"})[0] == 400)
+s, cnt = call("GET", "/gensets/counts", ADMIN)
+check("counts by status", s == 200 and cnt["IN_SERVICE"] == 1 and cnt["AVAILABLE"] == 0 and set(cnt) == {"AVAILABLE", "RESERVED", "ON_RENT", "IN_SERVICE", "BREAKDOWN"}, cnt)
+s, lst = call("GET", "/gensets", ADMIN, params={"status": "IN_SERVICE", "q": "kirlos"})
+check("list filters by status and text", s == 200 and [g["code"] for g in lst] == ["DG-001"] and call("GET", "/gensets", ADMIN, params={"status": "BREAKDOWN"})[1] == [])
+s, gd = call("GET", f"/gensets/{dg1['id']}", ADMIN)
+check("detail shows the genset and no contracts yet", s == 200 and gd["genset"]["code"] == "DG-001" and gd["currentContract"] is None and gd["pastContracts"] == [], (s, gd))
+check("another company cannot open our genset (404)", call("GET", f"/gensets/{dg1['id']}", OTHER_T)[0] == 404)
+check("another company cannot edit our genset (404)", call("PUT", f"/gensets/{dg1['id']}", OTHER_T, {"code": "HACK", "kva": 1})[0] == 404)
+check("another company may reuse the code", call("POST", "/gensets", OTHER_T, {"code": "DG-001", "kva": 30})[0] == 200)
+s, g = grant("priya@accuratepowertech.local", ["FLEET:VIEW"])
+check("FLEET:VIEW granted: can list, cannot create", s == 200 and call("GET", "/gensets", PRIYA)[0] == 200 and call("POST", "/gensets", PRIYA, {"code": "P", "kva": 5})[0] == 403)
+s, tmpg = call("POST", "/gensets", ADMIN, {"code": "DG-TMP", "kva": 15, "phase": "SINGLE"})
+check("delete an unused genset", s == 200 and call("DELETE", f"/gensets/{tmpg['id']}", ADMIN)[0] == 200 and call("GET", f"/gensets/{tmpg['id']}", ADMIN)[0] == 404)
+call("POST", f"/gensets/{dg1['id']}/status", ADMIN, {"status": "AVAILABLE"})
+s, a = call("GET", "/admin/activity/audit", ADMIN, params={"size": 200})
+check("fleet changes are in the activity log", s == 200 and any(x["entityType"] == "Genset" and x["action"] == "CREATE" for x in a["items"])
+      and any(x["entityType"] == "Genset" and x["action"] == "STATUS" for x in a["items"]))
 
 # ---------------------------------------------------------------- 12. other company is isolated
 print("\n== Tenant isolation")
