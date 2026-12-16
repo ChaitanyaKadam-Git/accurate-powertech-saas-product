@@ -17,11 +17,13 @@ public enum AppModule {
     QUOTATIONS("Statements", "Workspace", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE),
     PDF("Statement PDF", "Workspace", false, true, Right.VIEW, Right.DOWNLOAD),
     REVISIONS("Revision history", "Workspace", false, false, Right.VIEW, Right.DOWNLOAD),
+    RENTALS("Rental contracts", "Workspace", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE),
     // Masters
     PRODUCTS("Products", "Masters", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE),
     PARTS("Parts", "Masters", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE),
     CUSTOMERS("Customers", "Masters", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE),
     TEMPLATE_DATA("Templates", "Masters", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE),
+    FLEET("Genset fleet", "Masters", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE),
     // Settings
     TEMPLATES("Company details", "Settings", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE),
     // Communication
@@ -45,6 +47,9 @@ public enum AppModule {
         if (p.length != 2) return false;
         try { return valueOf(p[0]).rights.contains(Right.valueOf(p[1])); } catch (IllegalArgumentException e) { return false; }
     }
+
+    /** Rental modules are granted deliberately by an administrator: no built-in role starts with them. */
+    public boolean grantedByDefault() { return !adminOnly && this != FLEET && this != RENTALS; }
 
     public static boolean isAdminOnly(String key) { return valueOf(key.split(":")[0]).adminOnly; }
 }

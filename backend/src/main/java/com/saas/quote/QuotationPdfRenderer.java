@@ -101,6 +101,7 @@ public class QuotationPdfRenderer {
             QuoteSection offer = visible.remove(offerAt);
             visible.add(indexOfKind(visible, "BOM") + 1, offer);
         }
+        if (q.isRental()) rentalOrder(q, visible);
         boolean generation = generationEnabled && !genset(q) && q.getCapacityKw() != null && q.getCapacityKw().signum() > 0;
         List<Chapter> out = new ArrayList<>();
         boolean added = false;
@@ -110,9 +111,28 @@ public class QuotationPdfRenderer {
                 out.add(new Chapter("Indicative Generation & Environmental Impact", null, true));
                 added = true;
             }
-            out.add(new Chapter(blank(s.getTitle()) ? "Section" : s.getTitle(), s, false));
+            out.add(new Chapter(q.isRental() && "OFFER".equals(s.getKind()) ? "Rental terms" : q.isRental() && "BOM".equals(s.getKind()) ? "One-time charges"
+                    : blank(s.getTitle()) ? "Section" : s.getTitle(), s, false));
         }
         return out;
+    }
+
+    /**
+     * A rental offer: the price chapter becomes "Rental terms" (added when the template has none), the bill of material
+     * becomes "One-time charges" directly below it, and is left out when there are no such charges.
+     */
+    private static void rentalOrder(Quotation q, List<QuoteSection> visible) {
+        int bomAt = indexOfKind(visible, "BOM");
+        QuoteSection bom = bomAt < 0 ? null : visible.remove(bomAt);
+        int offerAt = indexOfKind(visible, "OFFER");
+        if (offerAt < 0) {
+            QuoteSection terms = new QuoteSection();
+            terms.setKind("OFFER");
+            terms.setPosition(Integer.MAX_VALUE);
+            offerAt = bomAt >= 0 ? Math.min(bomAt, visible.size()) : visible.size();
+            visible.add(offerAt, terms);
+        }
+        if (bom != null && !q.getItems().isEmpty()) visible.add(offerAt + 1, bom);
     }
 
     private static int indexOfKind(List<QuoteSection> list, String kind) {
@@ -152,15 +172,16 @@ public class QuotationPdfRenderer {
 
             if (bom || offer || ch.generation()) {
                 // chapters with their own page rules (bill + price page, generation page)
-                if (bom || ch.generation()) d.newPage();
+                if ((bom && !q.isRental()) || ch.generation() || (offer && q.isRental())) d.newPage();
                 // the offer is never split: it needs about 330 pt, otherwise it moves whole to the next page
                 else if (w.getVerticalPosition(true) - d.bottom() < 330) d.newPage();
                 d.add(head(letter(i), ch.title(), false, startedOnThisPage));
                 if (ch.generation()) generation(d, q);
-                else if (bom) bom(d, q);
+                else if (bom) { bom(d, q); if (q.isRental()) chargesTotal(d, q); }
+                else if (q.isRental()) rentalTerms(d, q);
                 else offer(d, q);
                 if (sec != null) images(doc, sec.getImageKeys(), sec.getImageColumns(), false);
-                if (offer && !last) d.newPage();   // the bill page is dedicated: the next chapter starts on a fresh page
+                if ((q.isRental() ? bom || offer && !nextIsBom(chapters, i) : offer) && !last) d.newPage();   // the bill page is dedicated: the next chapter starts on a fresh page
                 if (last) signOff(doc, q, u);
             } else {
                 // text chapter: heading, text and photos are built as one block. If the block fits on a page it is never
@@ -259,7 +280,7 @@ public class QuotationPdfRenderer {
         ColumnText.showTextAligned(cb, Element.ALIGN_RIGHT, new Phrase("Date: " + date.format(DATE), body(9, GREY)), PAGE_W - LM, PAGE_H - 66, 0);
 
         // headline
-        ColumnText.showTextAligned(cb, Element.ALIGN_LEFT, new Phrase(gen ? "SUPPLY & COMMISSIONING OFFER" : "TURNKEY EPC PROPOSAL", popB(9.5f, GREEN)), LM, PAGE_H - 168, 0);
+        ColumnText.showTextAligned(cb, Element.ALIGN_LEFT, new Phrase(q.isRental() ? "GENSET RENTAL OFFER" : gen ? "SUPPLY & COMMISSIONING OFFER" : "TURNKEY EPC PROPOSAL", popB(9.5f, GREEN)), LM, PAGE_H - 168, 0);
         String title = !blank(q.getPdfTitle()) ? q.getPdfTitle().toUpperCase() : (gen ? "TECHNO-COMMERCIAL\nOFFER" : "TECHNO-COMMERCIAL\nPROPOSAL");
         ColumnText ct = new ColumnText(cb);
         ct.setSimpleColumn(LM, PAGE_H - 270, PAGE_W - LM, PAGE_H - 176);
@@ -269,7 +290,8 @@ public class QuotationPdfRenderer {
         cb.setColorFill(SKY); cb.rectangle(LM, PAGE_H - 270, 62, 4.5f); cb.fill();
         cb.setColorFill(GREEN); cb.rectangle(LM + 62, PAGE_H - 270, 28, 4.5f); cb.fill();
 
-        String subtitle = gen ? "Supply, Installation & Commissioning of " + kw(q) + " kVA Diesel Generator Set"
+        String subtitle = q.isRental() ? "Rental of " + rentalUnits(q) + kw(q) + " kVA Diesel Generator Set"
+                : gen ? "Supply, Installation & Commissioning of " + kw(q) + " kVA Diesel Generator Set"
                 : kw(q) + " kWp Grid-Connected Rooftop Solar PV Power Project";
         Phrase sub = new Phrase();
         sub.add(new Chunk(subtitle, popB(13, NAVY)));
@@ -793,6 +815,63 @@ public class QuotationPdfRenderer {
 
         d.add(para("Project Price Breakdown (Inclusive of GST)", popB(9, GREY), 12, 1));
         d.add(para("Note: Amounts are in Indian rupees. The total is the basic cost plus GST at " + gstText + "%.", body(9.5f, GREY), 12.5f, 0));
+    }
+
+    private static boolean nextIsBom(List<Chapter> chapters, int i) {
+        return i + 1 < chapters.size() && chapters.get(i + 1).section() != null && "BOM".equals(chapters.get(i + 1).section().getKind());
+    }
+
+    private static String rentalUnits(Quotation q) {
+        return q.getRentalQuantity() != null && q.getRentalQuantity() > 1 ? q.getRentalQuantity() + " x " : "";
+    }
+
+    private static String plainNumber(BigDecimal v) { return v == null ? "" : v.stripTrailingZeros().toPlainString(); }
+
+    /** Rental offer: what the customer pays per genset and what that covers. Rent is never added up into a project price. */
+    private void rentalTerms(Document d, Quotation q) throws Exception {
+        boolean day = "DAY".equals(q.getRentBasis());
+        String per = day ? "per day" : "per month";
+        String gstText = q.getGstPercent() == null ? null : plainNumber(q.getGstPercent());
+        int qty = q.getRentalQuantity() == null ? 1 : q.getRentalQuantity();
+        List<String[]> rows = new ArrayList<>();
+        rows.add(new String[]{"Genset", (qty > 1 ? qty + " x " : "") + kw(q) + " kVA diesel generator set"});
+        rows.add(new String[]{"Rent", "\u20B9 " + priceText(q.getRentAmount()) + " " + per + (qty > 1 ? " per genset" : "")});
+        if (q.getRentalPeriod() != null) rows.add(new String[]{"Rental period", q.getRentalPeriod() + (day ? " day" : " month") + (q.getRentalPeriod() == 1 ? "" : "s")});
+        if (q.getHoursIncluded() != null) rows.add(new String[]{"Running hours included", plainNumber(q.getHoursIncluded()) + " hours " + per});
+        if (q.getExtraHourRate() != null) rows.add(new String[]{"Extra running hours", "\u20B9 " + priceText(q.getExtraHourRate()) + " per hour"});
+        rows.add(new String[]{"Diesel", "OWNER".equals(q.getFuelBy()) ? "Supplied by us and billed on actual consumption" : "In the customer's scope"});
+        if (q.getDepositAmount() != null && q.getDepositAmount().signum() > 0)
+            rows.add(new String[]{"Security deposit", "\u20B9 " + priceText(q.getDepositAmount()) + (qty > 1 ? " per genset" : "") + ", refundable after return of the genset"});
+        rows.add(new String[]{"GST", "GST extra as applicable" + (gstText == null ? "" : " (at present " + gstText + "%)")});
+
+        PdfPTable t = table(2, 34f, 66f);
+        t.setKeepTogether(true);
+        t.addCell(th("Rental terms", Element.ALIGN_LEFT));
+        t.addCell(th("", Element.ALIGN_LEFT));
+        int n = 0;
+        for (String[] r : rows) {
+            boolean z = n++ % 2 == 1;
+            t.addCell(td(new Phrase(r[0], bodyB(10.5f, NAVY)), Element.ALIGN_LEFT, z));
+            t.addCell(td(new Phrase(r[1], body(10.5f, TEXT)), Element.ALIGN_LEFT, z));
+        }
+        d.add(t);
+        d.add(para("Rent is charged " + per + " from the day of dispatch until the genset is returned.", body(9.5f, GREY), 12.5f, 0));
+    }
+
+    /** Under the one-time charges of a rental offer: their total with GST (the rent is not part of it). */
+    private void chargesTotal(Document d, Quotation q) throws Exception {
+        if (!q.isShowItemPrices()) return;
+        String gstText = q.getGstPercent() == null ? "0" : plainNumber(q.getGstPercent());
+        PdfPTable t = table(2, 70f, 30f);
+        t.setKeepTogether(true);
+        t.setSpacingBefore(6);
+        t.addCell(td(new Phrase("Charges before GST", body(10, TEXT)), Element.ALIGN_LEFT, false));
+        t.addCell(td(new Phrase("\u20B9 " + priceText(q.getSubtotal()), bodyB(10, NAVY)), Element.ALIGN_RIGHT, false));
+        t.addCell(td(new Phrase("GST at " + gstText + "%", body(10, TEXT)), Element.ALIGN_LEFT, false));
+        t.addCell(td(new Phrase("\u20B9 " + priceText(q.getGstAmount()), bodyB(10, NAVY)), Element.ALIGN_RIGHT, false));
+        t.addCell(totalCell(new Phrase("One-time charges payable (Incl. GST)", bodyB(11, WHITE)), Element.ALIGN_LEFT));
+        t.addCell(totalCell(new Phrase("\u20B9 " + priceText(q.getTotal()), bodyB(11, WHITE)), Element.ALIGN_RIGHT));
+        d.add(t);
     }
 
     /** 5,56,00,000 for whole rupees, 5,56,00,000.50 when there are paise. */

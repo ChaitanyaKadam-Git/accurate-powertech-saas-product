@@ -16,6 +16,7 @@ public class CustomerController {
     private final CustomerRepo repo;
     private final AuditService audit;
     private final EnquiryRepo enquiries;
+    private final RentalContractRepo rentals;
     private final QuotationRepo quotations;
 
     static final Pattern EMAIL = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
@@ -23,10 +24,11 @@ public class CustomerController {
 
     record Save(String code, String name, String contactPerson, String phone, String email, String gstin, String address, String city, String notes) {}
 
-    /** The statement form uses this list too, so quotation creators can read it without the CUSTOMERS module. */
+    /** The statement and rental contract forms use this list too, so their creators can read it without the CUSTOMERS module. */
     @GetMapping
     public List<Customer> list(@AuthenticationPrincipal AuthUser me) {
-        if (!me.can(AppModule.CUSTOMERS, Right.VIEW) && !me.canAny(AppModule.QUOTATIONS, Right.CREATE, Right.EDIT))
+        if (!me.can(AppModule.CUSTOMERS, Right.VIEW) && !me.canAny(AppModule.QUOTATIONS, Right.CREATE, Right.EDIT)
+                && !me.canAny(AppModule.RENTALS, Right.CREATE, Right.EDIT))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You do not have permission to view (" + AppModule.CUSTOMERS.label + ")");
         return repo.findByTenantIdOrderByNameAsc(me.tenantId());
     }
@@ -61,6 +63,8 @@ public class CustomerController {
         Customer c = find(id, me);
         if (enquiries.existsByTenantIdAndCustomerId(me.tenantId(), c.getId()))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "\"" + c.getName() + "\" has enquiries. Delete or move those first.");
+        if (rentals.existsByTenantIdAndCustomerId(me.tenantId(), c.getId()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "\"" + c.getName() + "\" has rental contracts. Delete those first.");
         audit.log(me, AppModule.CUSTOMERS, "DELETE", "Customer", c.getId(), c.getName());
         repo.delete(c);
     }

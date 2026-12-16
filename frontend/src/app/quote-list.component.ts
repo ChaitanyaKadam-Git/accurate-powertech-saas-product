@@ -29,7 +29,7 @@ import { IconComponent } from './icon.component';
                 <tr>
                   <td><a [routerLink]="['/quote', r.id]">{{ r.refNo }}</a></td>
                   @if (types.length > 1) { <td><span class="badge" [class.ok]="r.docType === 'INVOICE'" [class.warn]="r.docType === 'PROFORMA'">{{ typeOf(r.docType).label }}</span></td> }
-                  <td><span class="badge">{{ lineOf(r.businessLine).label }}</span></td>
+                  <td><span class="badge">{{ lineOf(r.businessLine).label }}</span>@if (r.rental) { <span class="badge info">Rental</span> }</td>
                   <td>{{ r.quoteDate | date: 'dd MMM yyyy' }}</td>
                   <td><b>{{ r.clientName || '-' }}</b></td>
                   <td>@if (r.customerCode) { <a class="code" [routerLink]="['/customers', r.customerId]">{{ r.customerCode }}</a> } @else { - }</td>

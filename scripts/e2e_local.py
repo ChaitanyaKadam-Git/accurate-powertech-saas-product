@@ -157,7 +157,7 @@ s, spare = call("POST", "/admin/roles", ADMIN, {"name": "Spare", "quotationScope
 print("\n== Rights grid follows the menu")
 s, mods = call("GET", "/admin/modules", ADMIN)
 check("modules in menu order with menu names", s == 200 and [m["label"] for m in mods] == ["Users & Grant access", "Roles & rights", "Activity log", "Enquiries", "Statements",
-      "Statement PDF", "Revision history", "Products", "Parts", "Customers", "Templates", "Company details", "Email", "WhatsApp"], [m["label"] for m in mods] if s == 200 else s)
+      "Statement PDF", "Revision history", "Rental contracts", "Products", "Parts", "Customers", "Templates", "Genset fleet", "Company details", "Email", "WhatsApp"], [m["label"] for m in mods] if s == 200 else s)
 check("menu groups", [m["group"] for m in mods][:4] == ["Administration"] * 3 + ["Workspace"] and {m["group"] for m in mods} == {"Administration", "Workspace", "Masters", "Settings", "Communication"})
 check("screens not built yet are marked", {m["key"] for m in mods if not m["ready"]} == {"REVISIONS", "EMAIL", "WHATSAPP"})
 mgr_rights = set(next(r for r in call("GET", "/admin/roles", ADMIN)[1] if r["name"] == "Manager")["rights"])
@@ -716,6 +716,420 @@ for doc, name in ((pi, "proforma"), (inv, "invoice")):
     out = _os.environ.get("E2E_PDF_DIR")
     if out: open(f"{out}/{name}.pdf", "wb").write(pdf)
 
+# ---------------------------------------------------------------- rental phase 1
+print("\n== Genset fleet")
+def grant(email, keys):
+    uid = people[email]["id"]
+    det = call("GET", f"/admin/users/{uid}", ADMIN)[1]
+    return call("PUT", f"/admin/users/{uid}/permissions", ADMIN, {"rights": sorted(set(det["permissions"]) | set(keys))})
+mep = set(call("GET", "/me", PRIYA)[1]["permissions"])
+check("Manager of a new company gets no fleet or rental rights", not any(k.startswith(("FLEET:", "RENTALS:")) for k in mep), sorted(mep))
+mea = set(call("GET", "/me", AMIT)[1]["permissions"])
+check("Sales exec (products and enquiries rights) has no fleet or rental rights", "PRODUCTS:VIEW" in mea and "ENQUIRIES:VIEW" in mea
+      and not any(k.startswith(("FLEET:", "RENTALS:")) for k in mea))
+check("no FLEET right: list refused (403)", call("GET", "/gensets", AMIT)[0] == 403)
+check("no FLEET right: create refused (403)", call("POST", "/gensets", AMIT, {"code": "X", "kva": 10})[0] == 403)
+s, dg1 = call("POST", "/gensets", ADMIN, {"code": "DG-001", "serialNo": "KOEL-77881", "make": "Kirloskar", "model": "KG1-125WS", "kva": 125, "phase": "THREE",
+                                           "tankLitres": 180, "yearOfManufacture": 2023, "location": "Bhosari yard"})
+check("admin adds a genset, status AVAILABLE", s == 200 and dg1["status"] == "AVAILABLE" and dg1["code"] == "DG-001" and dg1["active"] is True, (s, dg1))
+check("duplicate code refused (case-insensitive)", call("POST", "/gensets", ADMIN, {"code": "dg-001", "kva": 62.5})[0] == 400)
+check("duplicate serial number refused", call("POST", "/gensets", ADMIN, {"code": "DG-00X", "serialNo": "koel-77881", "kva": 62.5})[0] == 400)
+check("blank code refused", call("POST", "/gensets", ADMIN, {"code": " ", "kva": 62.5})[0] == 400)
+check("kVA of zero refused", call("POST", "/gensets", ADMIN, {"code": "DG-00Y", "kva": 0})[0] == 400)
+check("unknown phase refused", call("POST", "/gensets", ADMIN, {"code": "DG-00Y", "kva": 10, "phase": "FOUR"})[0] == 400)
+s, up = call("PUT", f"/gensets/{dg1['id']}", ADMIN, {**dg1, "location": "Chakan yard", "status": "ON_RENT", "hourMeter": 999})
+check("edit keeps status and hour meter", s == 200 and up["location"] == "Chakan yard" and up["status"] == "AVAILABLE" and not up.get("hourMeter"), (s, up))
+s, st = call("POST", f"/gensets/{dg1['id']}/status", ADMIN, {"status": "IN_SERVICE"})
+check("status set to IN_SERVICE by hand", s == 200 and st["status"] == "IN_SERVICE", (s, st))
+check("status ON_RENT by hand refused (409)", call("POST", f"/gensets/{dg1['id']}/status", ADMIN, {"status": "ON_RENT"})[0] == 409)
+check("status RESERVED by hand refused (409)", call("POST", f"/gensets/{dg1['id']}/status", ADMIN, {"status": "RESERVED"})[0] == 409)
+check("unknown status refused (400)", call("POST", f"/gensets/{dg1['id']}/status", ADMIN, {"status": "LOST"})[0] == 400)
+s, cnt = call("GET", "/gensets/counts", ADMIN)
+check("counts by status", s == 200 and cnt["IN_SERVICE"] == 1 and cnt["AVAILABLE"] == 0 and set(cnt) == {"AVAILABLE", "RESERVED", "ON_RENT", "IN_SERVICE", "BREAKDOWN"}, cnt)
+s, lst = call("GET", "/gensets", ADMIN, params={"status": "IN_SERVICE", "q": "kirlos"})
+check("list filters by status and text", s == 200 and [g["code"] for g in lst] == ["DG-001"] and call("GET", "/gensets", ADMIN, params={"status": "BREAKDOWN"})[1] == [])
+s, gd = call("GET", f"/gensets/{dg1['id']}", ADMIN)
+check("detail shows the genset and no contracts yet", s == 200 and gd["genset"]["code"] == "DG-001" and gd["currentContract"] is None and gd["pastContracts"] == [], (s, gd))
+check("another company cannot open our genset (404)", call("GET", f"/gensets/{dg1['id']}", OTHER_T)[0] == 404)
+check("another company cannot edit our genset (404)", call("PUT", f"/gensets/{dg1['id']}", OTHER_T, {"code": "HACK", "kva": 1})[0] == 404)
+check("another company may reuse the code", call("POST", "/gensets", OTHER_T, {"code": "DG-001", "kva": 30})[0] == 200)
+s, g = grant("priya@accuratepowertech.local", ["FLEET:VIEW"])
+check("FLEET:VIEW granted: can list, cannot create", s == 200 and call("GET", "/gensets", PRIYA)[0] == 200 and call("POST", "/gensets", PRIYA, {"code": "P", "kva": 5})[0] == 403)
+s, tmpg = call("POST", "/gensets", ADMIN, {"code": "DG-TMP", "kva": 15, "phase": "SINGLE"})
+check("delete an unused genset", s == 200 and call("DELETE", f"/gensets/{tmpg['id']}", ADMIN)[0] == 200 and call("GET", f"/gensets/{tmpg['id']}", ADMIN)[0] == 404)
+call("POST", f"/gensets/{dg1['id']}/status", ADMIN, {"status": "AVAILABLE"})
+s, a = call("GET", "/admin/activity/audit", ADMIN, params={"size": 200})
+check("fleet changes are in the activity log", s == 200 and any(x["entityType"] == "Genset" and x["action"] == "CREATE" for x in a["items"])
+      and any(x["entityType"] == "Genset" and x["action"] == "STATUS" for x in a["items"]))
+
+print("\n== Genset fleet import")
+s, gx = call("GET", "/gensets/import/template", ADMIN, params={"format": "xlsx"}, raw=True)
+check("fleet Excel template downloads", s == 200 and gx[:2] == b"PK")
+s, gc = call("GET", "/gensets/import/template", ADMIN, params={"format": "csv"}, raw=True)
+check("fleet CSV template has the agreed headers", s == 200 and gc.decode().splitlines()[0] == "Code,Serial number,Make,Model,kVA,Phase,Tank litres,Year,Hour meter,Location,Notes", gc[:120] if s == 200 else s)
+fleet_csv = ("Code,Serial number,Make,Model,kVA,Phase,Tank litres,Year,Hour meter,Location,Notes\r\n"
+             "DG-010,SN-010,Kirloskar,KG1-62.5,62.5,three,120,2022,1540.5,Bhosari yard,\r\n"
+             "DG-011,SN-011,Cummins,C125D5,125,3,200,2021,\"3,210\",Bhosari yard,New battery\r\n"
+             "DG-012,,Mahindra,15kVA,15,single,,,,,\r\n"
+             "dg-010,SN-099,Kirloskar,dup,62.5,,,,,,\r\n"
+             "DG-013,SN-013,Kirloskar,nokva,,,,,,,\r\n"
+             "DG-014,SN-014,Kirloskar,badkva,abc,,,,,,\r\n"
+             "DG-015,SN-015,Kirloskar,badphase,30,two,,,,,\r\n"
+             "DG-016,SN-016,Kirloskar,badmeter,30,,,,-5,,\r\n"
+             "DG-017,sn-010,Kirloskar,dupserial,30,,,,,,\r\n").encode()
+ff = {"file": ("fleet.csv", fleet_csv, "text/csv")}
+s, rep = call("POST", "/gensets/import", ADMIN, params={"commit": "false"}, files=ff)
+why = {r["row"]: (r["reason"] or "") for r in rep["rows"]} if s == 200 else {}
+check("fleet check: 3 new, 6 refused with reasons", s == 200 and rep["total"] == 9 and rep["newCount"] == 3 and rep["invalid"] == 6 and rep["committed"] is False
+      and "earlier in the file" in why[5] and "kVA" in why[6] and "not a number" in why[7] and "Phase" in why[8] and "Hour meter" in why[9] and "Serial" in why[10], (s, rep if s != 200 else why))
+check("fleet check saved nothing", not any(g["code"] == "DG-010" for g in call("GET", "/gensets", ADMIN)[1]))
+s, rep = call("POST", "/gensets/import", ADMIN, params={"commit": "true"}, files=ff)
+fl = {g["code"]: g for g in call("GET", "/gensets", ADMIN)[1]}
+check("fleet commit creates only the good rows", s == 200 and rep["created"] == 3 and rep["updated"] == 0 and {"DG-010", "DG-011", "DG-012"} <= set(fl) and "DG-013" not in fl)
+check("imported values parsed (phase words, meter with comma, new units AVAILABLE)", fl["DG-011"]["phase"] == "THREE" and float(fl["DG-011"]["hourMeter"]) == 3210
+      and fl["DG-012"]["phase"] == "SINGLE" and fl["DG-010"]["status"] == "AVAILABLE" and float(fl["DG-010"]["kva"]) == 62.5, fl.get("DG-011"))
+call("POST", f"/gensets/{fl['DG-010']['id']}/status", ADMIN, {"status": "IN_SERVICE"})
+again = ("Code,Serial number,Make,Model,kVA,Phase,Tank litres,Year,Hour meter,Location,Notes\r\n"
+         "DG-010,SN-010,KOEL,KG1-62.5,62.5,three,120,2022,1600,Chakan yard,\r\n").encode()
+s, rep = call("POST", "/gensets/import", ADMIN, params={"commit": "true"}, files={"file": ("fleet.csv", again, "text/csv")})
+g10 = call("GET", f"/gensets/{fl['DG-010']['id']}", ADMIN)[1]["genset"]
+check("re-import updates details and never the status", s == 200 and rep["updated"] == 1 and rep["created"] == 0 and rep["rows"][0]["status"] == "UPDATE"
+      and g10["make"] == "KOEL" and g10["location"] == "Chakan yard" and g10["status"] == "IN_SERVICE", (s, g10))
+call("POST", f"/gensets/{fl['DG-010']['id']}/status", ADMIN, {"status": "AVAILABLE"})
+check("fleet import needs FLEET:CREATE", call("POST", "/gensets/import", PRIYA, params={"commit": "false"}, files=ff)[0] == 403)
+check("fleet import: wrong file type refused", call("POST", "/gensets/import", ADMIN, params={"commit": "false"}, files={"file": ("f.txt", b"x", "text/plain")})[0] == 400)
+check("fleet import: file without the header refused", call("POST", "/gensets/import", ADMIN, params={"commit": "false"}, files={"file": ("f.csv", b"Name,Size\r\nx,1\r\n", "text/csv")})[0] == 400)
+s, a = call("GET", "/admin/activity/audit", ADMIN, params={"module": "FLEET", "action": "IMPORT", "size": 10})
+check("fleet imports in the activity log", s == 200 and a["total"] == 2)
+
+print("\n== Rental quotation")
+gsec = call("GET", "/quotations/template", PRIYA, params={"line": "GENSET"})[1]
+rq_body = {"businessLine": "GENSET", "clientName": "Metro Hospital", "customerId": cmetro["id"], "projectLocation": "Kothrud", "capacityKw": 125, "gstPercent": 18,
+           "sections": gsec, "rental": True, "rentAmount": 85000, "rentalPeriod": 6, "hoursIncluded": 300, "extraHourRate": 250, "depositAmount": 170000,
+           "items": [{"equipment": "Transport to site and back", "uom": "Trip", "qty": 2, "unitPrice": 12000}]}
+s, rq = call("POST", "/quotations", PRIYA, rq_body)
+check("rental quotation saved, defaults filled", s == 200 and rq["rental"] is True and rq["rentBasis"] == "MONTH" and rq["fuelBy"] == "CUSTOMER"
+      and rq["rentalQuantity"] == 1 and float(rq["rentAmount"]) == 85000 and abs(rq["total"] - 28320) < 0.01, (s, rq))
+check("rental on a solar quotation refused", call("POST", "/quotations", PRIYA, {**rq_body, "businessLine": "SOLAR"})[0] == 400)
+check("rental on a proforma refused", call("POST", "/quotations", PRIYA, {**rq_body, "docType": "PROFORMA"})[0] == 400)
+check("rental without rent refused", call("POST", "/quotations", PRIYA, {**rq_body, "rentAmount": None})[0] == 400)
+check("rental with zero rent refused", call("POST", "/quotations", PRIYA, {**rq_body, "rentAmount": 0})[0] == 400)
+check("rental quantity 0 refused", call("POST", "/quotations", PRIYA, {**rq_body, "rentalQuantity": 0})[0] == 400)
+check("rental quantity 51 refused", call("POST", "/quotations", PRIYA, {**rq_body, "rentalQuantity": 51})[0] == 400)
+check("unknown rent basis refused", call("POST", "/quotations", PRIYA, {**rq_body, "rentBasis": "WEEK"})[0] == 400)
+check("unknown diesel choice refused", call("POST", "/quotations", PRIYA, {**rq_body, "fuelBy": "NOBODY"})[0] == 400)
+check("negative extra-hour rate refused", call("POST", "/quotations", PRIYA, {**rq_body, "extraHourRate": -1})[0] == 400)
+s, rq2 = call("PUT", f"/quotations/{rq['id']}", PRIYA, {**rq, "rentBasis": "DAY", "rentAmount": 4500, "fuelBy": "OWNER", "rentalQuantity": 2})
+check("rental terms edited", s == 200 and rq2["rentBasis"] == "DAY" and float(rq2["rentAmount"]) == 4500 and rq2["fuelBy"] == "OWNER" and rq2["rentalQuantity"] == 2, (s, rq2))
+lst = {x["id"]: x for x in call("GET", "/quotations", PRIYA)[1]}
+check("statement list marks rental quotations", lst[rq["id"]].get("rental") is True and lst[gq["id"]].get("rental") is False, (lst[rq["id"]], lst[gq["id"]]))
+check("rental quotation cannot become a proforma (409)", call("POST", f"/quotations/{rq['id']}/convert", PRIYA, params={"type": "PROFORMA"})[0] == 409)
+check("rental quotation cannot become an invoice (409)", call("POST", f"/quotations/{rq['id']}/convert", PRIYA, params={"type": "INVOICE"})[0] == 409)
+s, rcl = call("POST", f"/quotations/{rq['id']}/clone", PRIYA)
+check("duplicate keeps the rental terms", s == 200 and rcl["rental"] is True and rcl["rentBasis"] == "DAY" and float(rcl["rentAmount"]) == 4500 and rcl["rentalQuantity"] == 2)
+call("DELETE", f"/quotations/{rcl['id']}", ADMIN)
+s, rpdf = call("GET", f"/quotations/{rq['id']}/pdf", PRIYA, raw=True)
+check("rental quotation PDF generated", s == 200 and rpdf[:4] == b"%PDF")
+s, off = call("PUT", f"/quotations/{rq['id']}", PRIYA, {**rq2, "rental": False})
+check("switching rental off clears the terms", s == 200 and off["rental"] is False and off["rentAmount"] is None and off["rentBasis"] is None and off["rentalQuantity"] is None, (s, off))
+s, rq = call("PUT", f"/quotations/{rq['id']}", PRIYA, {**rq2, "rentBasis": "MONTH", "rentAmount": 85000, "fuelBy": "CUSTOMER", "rentalQuantity": 2})
+s, old = call("GET", f"/quotations/{gq['id']}", ADMIN)
+check("sale genset quotation made earlier is not rental", s == 200 and old["rental"] is False and old["rentAmount"] is None)
+s, old2 = call("PUT", f"/quotations/{gq['id']}", ADMIN, old)
+check("sale quotation still saves with the same total", s == 200 and abs(old2["total"] - 1711000) < 0.01 and old2["rental"] is False)
+s, opi = call("POST", f"/quotations/{gq['id']}/convert", ADMIN, params={"type": "PROFORMA"})
+check("sale quotation still converts to a proforma", s == 200 and opi["docType"] == "PROFORMA" and opi["rental"] is False)
+check("sale quotation still prints", call("GET", f"/quotations/{gq['id']}/pdf", ADMIN, raw=True)[1][:4] == b"%PDF")
+call("DELETE", f"/quotations/{opi['id']}", ADMIN)
+
+print("\n== Rental contracts")
+import threading
+rent = lambda token, body: call("POST", "/rentals", token, body)
+gid = {g["code"]: g["id"] for g in call("GET", "/gensets", ADMIN)[1]}
+gstat = lambda code: call("GET", f"/gensets/{gid[code]}", ADMIN)[1]["genset"]["status"]
+rbase = {"customerId": cmetro["id"], "siteAddress": "Metro Hospital, Kothrud, Pune", "siteContact": "Mr. Kale", "sitePhone": "9822334455",
+         "startDate": iso(td), "expectedEndDate": iso(td + _dt.timedelta(days=90)), "rentBasis": "MONTH", "rentAmount": 85000, "hoursIncluded": 300,
+         "extraHourRate": 250, "fuelBy": "CUSTOMER", "depositRequired": 100000, "transportCharge": 12000}
+check("no RENTALS right: list refused (403)", call("GET", "/rentals", SNEHA)[0] == 403)
+check("no RENTALS right: create refused (403)", rent(SNEHA, rbase)[0] == 403)
+s, r1 = rent(ADMIN, rbase)
+R1 = r1["contract"]["id"] if s == 200 else None
+check("draft contract created with RNT number", s == 200 and r1["contract"]["refNo"] == f"RNT/{td.year}/1" and r1["contract"]["status"] == "DRAFT"
+      and r1["customer"]["name"] == "Metro Hospital" and r1["genset"] is None and set(r1["actions"]) == {"CONFIRM", "CANCEL"} and float(r1["depositHeld"]) == 0, (s, r1))
+check("customer is required", rent(ADMIN, {**rbase, "customerId": None})[0] == 400)
+check("rent amount is required", rent(ADMIN, {**rbase, "rentAmount": None})[0] == 400)
+check("unknown rent basis refused", rent(ADMIN, {**rbase, "rentBasis": "YEAR"})[0] == 400)
+check("negative deposit refused", rent(ADMIN, {**rbase, "depositRequired": -1})[0] == 400)
+check("end date before start date refused", rent(ADMIN, {**rbase, "expectedEndDate": iso(td - _dt.timedelta(days=1))})[0] == 400)
+check("customer of another company refused (404)", rent(OTHER_T, rbase)[0] == 404)
+og = call("GET", "/gensets", OTHER_T)[1][0]["id"]
+check("genset of another company refused (404)", rent(ADMIN, {**rbase, "gensetId": og})[0] == 404)
+check("quotation of another company refused (404)", rent(OTHER_T, {"quotationId": rq["id"]})[0] == 404)
+check("another company cannot open our contract (404)", call("GET", f"/rentals/{R1}", OTHER_T)[0] == 404)
+check("another company cannot confirm our contract (404)", call("POST", f"/rentals/{R1}/confirm", OTHER_T)[0] == 404)
+check("confirm without a genset refused (409)", call("POST", f"/rentals/{R1}/confirm", ADMIN)[0] == 409)
+s, r1 = call("PUT", f"/rentals/{R1}", ADMIN, {**rbase, "gensetId": gid["DG-011"]})
+check("genset chosen on the draft, still not held", s == 200 and r1["genset"]["code"] == "DG-011" and gstat("DG-011") == "AVAILABLE", (s, r1))
+s, r1 = call("POST", f"/rentals/{R1}/confirm", ADMIN)
+check("confirm reserves the genset", s == 200 and r1["contract"]["status"] == "CONFIRMED" and gstat("DG-011") == "RESERVED" and set(r1["actions"]) == {"SWAP", "CANCEL", "DISPATCH"}, (s, r1))
+check("reserved genset cannot be changed by hand (409)", call("POST", f"/gensets/{gid['DG-011']}/status", ADMIN, {"status": "IN_SERVICE"})[0] == 409)
+check("reserved genset cannot be deleted (409)", call("DELETE", f"/gensets/{gid['DG-011']}", ADMIN)[0] == 409)
+s, r2 = rent(ADMIN, {**rbase, "gensetId": gid["DG-011"]})
+R2 = r2["contract"]["id"]
+s, x = call("POST", f"/rentals/{R2}/confirm", ADMIN)
+check("second contract cannot reserve the same genset (409)", s == 409 and "reserved" in x.get("message", "").lower(), (s, x))
+call("POST", f"/gensets/{gid['DG-012']}/status", ADMIN, {"status": "BREAKDOWN"})
+s, _ = call("PUT", f"/rentals/{R2}", ADMIN, {**rbase, "gensetId": gid["DG-012"]})
+check("a genset in breakdown cannot be reserved (409)", call("POST", f"/rentals/{R2}/confirm", ADMIN)[0] == 409)
+call("POST", f"/gensets/{gid['DG-012']}/status", ADMIN, {"status": "AVAILABLE"})
+s, r1 = call("POST", f"/rentals/{R1}/swap", ADMIN, {"gensetId": gid["DG-010"]})
+check("swap moves the reservation", s == 200 and r1["genset"]["code"] == "DG-010" and gstat("DG-010") == "RESERVED" and gstat("DG-011") == "AVAILABLE", (s, r1))
+check("swap to a genset that is not free refused (409)", call("POST", f"/rentals/{R1}/swap", ADMIN, {"gensetId": gid["DG-010"]})[0] == 409)
+check("swap on a draft refused (409)", call("POST", f"/rentals/{R2}/swap", ADMIN, {"gensetId": gid["DG-011"]})[0] == 409)
+s, _ = call("PUT", f"/rentals/{R1}", ADMIN, {**rbase, "gensetId": gid["DG-011"], "rentAmount": 90000})
+s, r1 = call("GET", f"/rentals/{R1}", ADMIN)
+check("editing a confirmed contract changes terms, not the genset", float(r1["contract"]["rentAmount"]) == 90000 and r1["genset"]["code"] == "DG-010")
+# two people reserve the last free 125 kVA at the same moment
+ra = rent(ADMIN, {**rbase, "gensetId": gid["DG-011"]})[1]["contract"]["id"]
+rb = rent(ADMIN, {**rbase, "gensetId": gid["DG-011"]})[1]["contract"]["id"]
+got = []
+ts = [threading.Thread(target=lambda i=i: got.append(call("POST", f"/rentals/{i}/confirm", ADMIN)[0])) for i in (ra, rb)]
+[t.start() for t in ts]; [t.join() for t in ts]
+check("two confirms at once for one genset: one wins, one gets 409", sorted(got) == [200, 409] and gstat("DG-011") == "RESERVED", got)
+loser = ra if call("GET", f"/rentals/{ra}", ADMIN)[1]["contract"]["status"] == "DRAFT" else rb
+winner = rb if loser == ra else ra
+s, c = call("POST", f"/rentals/{winner}/cancel", ADMIN)
+check("cancel releases the genset", s == 200 and c["contract"]["status"] == "CANCELLED" and gstat("DG-011") == "AVAILABLE" and c["actions"] == [])
+check("cancelled contract cannot be confirmed again (409)", call("POST", f"/rentals/{winner}/confirm", ADMIN)[0] == 409)
+check("close before return refused (409)", call("POST", f"/rentals/{R1}/close", ADMIN)[0] == 409)
+check("confirmed contract cannot be deleted (409)", call("DELETE", f"/rentals/{R1}", ADMIN)[0] == 409)
+check("draft and cancelled contracts can be deleted", call("DELETE", f"/rentals/{loser}", ADMIN)[0] == 200 and call("DELETE", f"/rentals/{winner}", ADMIN)[0] == 200
+      and call("DELETE", f"/rentals/{R2}", ADMIN)[0] == 200)
+# from a rental quotation (2 gensets quoted)
+s, q1c = rent(ADMIN, {"quotationId": rq["id"], "startDate": iso(td)})
+check("contract from a rental quotation copies its terms", s == 200 and float(q1c["contract"]["rentAmount"]) == 85000 and q1c["contract"]["rentBasis"] == "MONTH"
+      and float(q1c["contract"]["depositRequired"]) == 170000 and float(q1c["contract"]["hoursIncluded"]) == 300 and q1c["contract"]["customerId"] == cmetro["id"]
+      and q1c["quotationRef"]["refNo"] == rq["refNo"], (s, q1c))
+s, q2c = rent(ADMIN, {"quotationId": rq["id"]})
+s3, q3c = rent(ADMIN, {"quotationId": rq["id"]})
+check("one contract per genset quoted: third refused (409)", s == 200 and s3 == 409, (s, s3, q3c))
+call("POST", f"/rentals/{q2c['contract']['id']}/cancel", ADMIN)
+s, q3c = rent(ADMIN, {"quotationId": rq["id"]})
+check("a cancelled contract frees its place on the quotation", s == 200)
+call("DELETE", f"/rentals/{q3c['contract']['id']}", ADMIN); call("DELETE", f"/rentals/{q2c['contract']['id']}", ADMIN)
+check("contract from a sale quotation refused (400)", rent(ADMIN, {"quotationId": gq["id"]})[0] == 400)
+# a rental quotation whose client was typed by hand (no saved customer picked)
+s, qn = call("POST", "/quotations", ADMIN, {**rq_body, "customerId": None, "enquiryId": None, "clientName": "metro hospital"})
+s2, cn = rent(ADMIN, {"quotationId": qn["id"]})
+check("quotation without a picked customer: the saved customer of the same name is used", s == 200 and s2 == 200 and cn["contract"]["customerId"] == cmetro["id"], (s, s2, cn))
+if s2 == 200: call("DELETE", f"/rentals/{cn['contract']['id']}", ADMIN)
+s, qu = call("POST", "/quotations", ADMIN, {**rq_body, "customerId": None, "enquiryId": None, "clientName": "Nobody Saved Pvt Ltd"})
+s2, cu = rent(ADMIN, {"quotationId": qu["id"]})
+check("quotation for a client that is not a saved customer: refused with what to do", s == 200 and s2 == 400 and "saved customer" in cu.get("message", ""), (s, s2, cu))
+s, ec = rent(ADMIN, {**rbase, "enquiryId": E1})
+check("contract linked to an enquiry", s == 200 and ec["enquiryRef"]["id"] == E1)
+s, ed = call("GET", f"/enquiries/{E1}", ADMIN)
+check("enquiry lists its rental contracts", s == 200 and [x["refNo"] for x in ed["rentals"]] == [ec["contract"]["refNo"]], ed.get("rentals") if s == 200 else s)
+check("enquiry of another customer refused (400)", rent(ADMIN, {**rbase, "enquiryId": E2})[0] == 400)
+call("DELETE", f"/rentals/{ec['contract']['id']}", ADMIN)
+check("someone without rental rights does not see contracts on the enquiry", call("GET", f"/enquiries/{E1}", AMIT)[1]["rentals"] == [])
+# visibility and rights
+grant("amit@accuratepowertech.local", ["RENTALS:VIEW"])
+s, lst = call("GET", "/rentals", AMIT)
+check("own-only role with RENTALS:VIEW sees every contract", s == 200 and {x["refNo"] for x in lst} >= {r1["contract"]["refNo"], q1c["contract"]["refNo"]} and call("GET", f"/rentals/{R1}", AMIT)[0] == 200, (s, lst))
+check("RENTALS:VIEW alone cannot create, edit or confirm", rent(AMIT, rbase)[0] == 403 and call("PUT", f"/rentals/{R1}", AMIT, rbase)[0] == 403
+      and call("POST", f"/rentals/{R1}/cancel", AMIT)[0] == 403)
+s, lst = call("GET", "/rentals", ADMIN, params={"status": "CONFIRMED", "q": "dg-010"})
+check("list filters by status and text; row carries customer and genset", s == 200 and [x["refNo"] for x in lst] == [r1["contract"]["refNo"]]
+      and lst[0]["customerName"] == "Metro Hospital" and lst[0]["gensetCode"] == "DG-010" and float(lst[0]["kva"]) == 62.5 and lst[0]["statusLabel"] == "Confirmed", lst)
+s, gd = call("GET", f"/gensets/{gid['DG-010']}", ADMIN)
+check("genset detail shows the contract holding it", s == 200 and gd["currentContract"]["refNo"] == r1["contract"]["refNo"] and gd["currentContract"]["customerName"] == "Metro Hospital", gd)
+conly = call("POST", "/customers", PRIYA, {"name": "Rental Only Constructions", "city": "Wakad"})[1]
+s, oc = rent(ADMIN, {**rbase, "customerId": conly["id"]})
+check("customer with rental contracts cannot be deleted (409)", s == 200 and call("DELETE", f"/customers/{conly['id']}", PRIYA)[0] == 409)
+check("customer can be deleted once its contract is gone", call("DELETE", f"/rentals/{oc['contract']['id']}", ADMIN)[0] == 200 and call("DELETE", f"/customers/{conly['id']}", PRIYA)[0] == 200)
+pic1 = lambda: {"file": ("signed.png", png((200, 200, 200)), "image/png")}
+s, r1 = call("POST", f"/rentals/{R1}/photos", ADMIN, files=pic1())
+check("signed-copy page uploaded", s == 200 and len(r1["photos"]) == 1 and call("GET", "/files", ADMIN, params={"key": r1["photos"][0]["imageKey"]}, raw=True)[0] == 200)
+check("signed-copy page: not a picture refused", call("POST", f"/rentals/{R1}/photos", ADMIN, files={"file": ("a.txt", b"hello", "text/plain")})[0] == 400)
+s, r1 = call("DELETE", f"/rentals/{R1}/photos/{r1['photos'][0]['id']}", ADMIN)
+check("signed-copy page removed", s == 200 and r1["photos"] == [])
+s, a = call("GET", "/admin/activity/audit", ADMIN, params={"module": "RENTALS", "size": 200})
+acts = {x["action"] for x in a["items"]} if s == 200 else set()
+check("rental actions are in the activity log", {"CREATE", "CONFIRM", "SWAP", "CANCEL", "DELETE", "EDIT"} <= acts, acts)
+
+print("\n== Rental deposit")
+dep = lambda token, cid, body: call("POST", f"/rentals/{cid}/deposits", token, body)
+held = lambda cid: float(call("GET", f"/rentals/{cid}", ADMIN)[1]["depositHeld"])
+s, d = dep(ADMIN, R1, {"type": "RECEIVED", "amount": 50000, "date": iso(td), "mode": "Bank transfer", "reference": "UTR 4471", "note": "Advance deposit"})
+check("deposit received is recorded", s == 200 and float(d["depositHeld"]) == 50000 and len(d["deposits"]) == 1 and d["deposits"][0]["type"] == "RECEIVED"
+      and d["deposits"][0]["userName"] == "Rahul Admin" and d["deposits"][0]["reference"] == "UTR 4471", (s, d))
+check("refund larger than the deposit held refused (409)", dep(ADMIN, R1, {"type": "REFUNDED", "amount": 60000})[0] == 409)
+check("adjustment larger than the deposit held refused (409)", dep(ADMIN, R1, {"type": "ADJUSTED", "amount": 50000.01})[0] == 409)
+check("zero amount refused", dep(ADMIN, R1, {"type": "RECEIVED", "amount": 0})[0] == 400)
+check("negative amount refused", dep(ADMIN, R1, {"type": "RECEIVED", "amount": -100})[0] == 400)
+check("missing amount refused", dep(ADMIN, R1, {"type": "RECEIVED"})[0] == 400)
+check("unknown entry type refused", dep(ADMIN, R1, {"type": "LOAN", "amount": 10})[0] == 400)
+check("date in the future refused", dep(ADMIN, R1, {"type": "RECEIVED", "amount": 10, "date": iso(td + _dt.timedelta(days=2))})[0] == 400)
+s, d = dep(ADMIN, R1, {"type": "ADJUSTED", "amount": 10000, "note": "Cable damage"})
+s2, d = dep(ADMIN, R1, {"type": "REFUNDED", "amount": 40000, "mode": "Bank transfer"})
+check("adjust then refund brings the deposit held to zero", s == 200 and s2 == 200 and float(d["depositHeld"]) == 0 and len(d["deposits"]) == 3 and d["deposits"][1]["entryDate"] == iso(td), (s, s2, d))
+check("VIEW right alone cannot add a deposit entry (403)", dep(AMIT, R1, {"type": "RECEIVED", "amount": 10})[0] == 403)
+check("another company cannot add a deposit entry (404)", dep(OTHER_T, R1, {"type": "RECEIVED", "amount": 10})[0] == 404)
+grant("priya@accuratepowertech.local", ["RENTALS:VIEW", "RENTALS:CREATE", "RENTALS:EDIT"])
+ent = {x["type"]: x["id"] for x in d["deposits"]}
+check("non-admin cannot delete a deposit entry (403)", call("DELETE", f"/rentals/{R1}/deposits/{ent['REFUNDED']}", PRIYA)[0] == 403)
+check("deleting the receipt while money was refunded against it refused (409)", call("DELETE", f"/rentals/{R1}/deposits/{ent['RECEIVED']}", ADMIN)[0] == 409)
+s, d = call("DELETE", f"/rentals/{R1}/deposits/{ent['REFUNDED']}", ADMIN)
+check("admin deletes a wrong entry", s == 200 and float(d["depositHeld"]) == 40000 and len(d["deposits"]) == 2, (s, d))
+check("entry of another contract not found (404)", call("DELETE", f"/rentals/{q1c['contract']['id']}/deposits/{ent['RECEIVED']}", ADMIN)[0] == 404)
+s, d = dep(PRIYA, R1, {"type": "RECEIVED", "amount": 60000, "mode": "UPI"})
+check("user with RENTALS:EDIT records a deposit; held is now the amount required", s == 200 and float(d["depositHeld"]) == 100000)
+row = next(x for x in call("GET", "/rentals", ADMIN)[1] if x["id"] == R1)
+check("list row shows deposit held and required", float(row["depositHeld"]) == 100000 and float(row["depositRequired"]) == 100000, row)
+xc = rent(ADMIN, rbase)[1]["contract"]["id"]
+dep(ADMIN, xc, {"type": "RECEIVED", "amount": 5000})
+check("draft with deposit held cannot be deleted (409)", call("DELETE", f"/rentals/{xc}", ADMIN)[0] == 409)
+call("POST", f"/rentals/{xc}/cancel", ADMIN)
+check("cancelled contract takes no new deposit (409)", dep(ADMIN, xc, {"type": "RECEIVED", "amount": 10})[0] == 409)
+check("cancelled contract cannot adjust the deposit (409)", dep(ADMIN, xc, {"type": "ADJUSTED", "amount": 10})[0] == 409)
+check("cancelled contract can refund what it holds", dep(ADMIN, xc, {"type": "REFUNDED", "amount": 5000})[0] == 200 and held(xc) == 0)
+check("cancelled contract with nothing held can be deleted", call("DELETE", f"/rentals/{xc}", ADMIN)[0] == 200)
+s, a = call("GET", "/admin/activity/audit", ADMIN, params={"module": "RENTALS", "action": "DEPOSIT", "size": 50})
+check("deposit entries are in the activity log", s == 200 and a["total"] >= 6 and any("deleted" in (x["detail"] or "") for x in a["items"]), a.get("total") if s == 200 else s)
+
+print("\n== Dispatch and return")
+ho = lambda token, cid, kind, body: call("PUT", f"/rentals/{cid}/handovers/{kind}", token, body)
+hphoto = lambda token, cid, kind, cap="": call("POST", f"/rentals/{cid}/handovers/{kind}/photos", token, params={"caption": cap}, files={"file": ("p.png", png((90, 120, 60)), "image/png")})
+hdone = lambda token, cid, kind, body=None: call("POST", f"/rentals/{cid}/handovers/{kind}/complete", token, body or {})
+rget = lambda cid: call("GET", f"/rentals/{cid}", ADMIN)[1]
+gget = lambda code: call("GET", f"/gensets/{gid[code]}", ADMIN)[1]["genset"]
+s, items = call("GET", "/rentals/checklist", ADMIN)
+check("checklist has the 12 agreed items", s == 200 and len(items) == 12 and items[0] == "Canopy and body" and items[-1] == "Emergency stop", items)
+now_s = _dt.datetime.now().replace(microsecond=0).isoformat()
+hbody = {"at": now_s, "hourMeter": 1600, "fuelPercent": 80, "checklist": [{"item": i, "ok": True, "remark": ""} for i in items],
+         "receivedBy": "Mr. Kale", "receivedPhone": "9822334455", "vehicleNo": "MH12 AB 1234", "challanNo": "DC-101", "notes": "Delivered with 20 m cable"}
+check("dispatch on a draft contract refused (409)", ho(ADMIN, q1c["contract"]["id"], "dispatch", hbody)[0] == 409)
+check("return before dispatch refused (409)", ho(ADMIN, R1, "return", hbody)[0] == 409)
+check("unknown handover kind refused", ho(ADMIN, R1, "loan", hbody)[0] in (400, 404))
+check("VIEW right alone cannot record a dispatch (403)", ho(AMIT, R1, "dispatch", hbody)[0] == 403)
+check("another company cannot record our dispatch (404)", ho(OTHER_T, R1, "dispatch", hbody)[0] == 404)
+check("negative hour meter refused naming the field", (lambda r: r[0] == 400 and "Hour meter" in r[1].get("message", ""))(ho(ADMIN, R1, "dispatch", {**hbody, "hourMeter": -1})))
+check("hour meter with two decimals refused", (lambda r: r[0] == 400 and "Hour meter" in r[1].get("message", ""))(ho(ADMIN, R1, "dispatch", {**hbody, "hourMeter": 10.25})))
+check("fuel above 100 refused naming the field", (lambda r: r[0] == 400 and "Fuel" in r[1].get("message", ""))(ho(ADMIN, R1, "dispatch", {**hbody, "fuelPercent": 101})))
+check("fuel below 0 refused", ho(ADMIN, R1, "dispatch", {**hbody, "fuelPercent": -1})[0] == 400)
+check("checklist item not on the list refused", ho(ADMIN, R1, "dispatch", {**hbody, "checklist": [{"item": "Paint colour", "ok": True}]})[0] == 400)
+s, d = ho(ADMIN, R1, "dispatch", {**hbody, "checklist": [{"item": i, "ok": i != "Battery", "remark": "Terminal loose" if i == "Battery" else ""} for i in items]})
+check("dispatch saved as a draft: nothing moves yet", s == 200 and d["dispatch"]["completed"] is False and d["contract"]["status"] == "CONFIRMED" and gstat("DG-010") == "RESERVED"
+      and float(d["dispatch"]["hourMeter"]) == 1600 and d["dispatch"]["fuelPercent"] == 80 and len(d["dispatch"]["checklist"]) == 12
+      and next(x for x in d["dispatch"]["checklist"] if x["item"] == "Battery") == {"item": "Battery", "ok": False, "remark": "Terminal loose"}, (s, d))
+check("complete without a photo refused (409)", (lambda r: r[0] == 409 and "photo" in r[1].get("message", "").lower())(hdone(ADMIN, R1, "dispatch")))
+s, d = hphoto(ADMIN, R1, "dispatch", "Hour meter at dispatch")
+check("photo with caption added to the draft", s == 200 and len(d["dispatch"]["photos"]) == 1 and d["dispatch"]["photos"][0]["caption"] == "Hour meter at dispatch"
+      and call("GET", "/files", ADMIN, params={"key": d["dispatch"]["photos"][0]["imageKey"]}, raw=True)[0] == 200, (s, d))
+check("handover photo must be a picture", call("POST", f"/rentals/{R1}/handovers/dispatch/photos", ADMIN, files={"file": ("n.txt", b"not a picture", "text/plain")})[0] == 400)
+check("complete without the signed date refused (409)", (lambda r: r[0] == 409 and "signed" in r[1].get("message", "").lower())(hdone(ADMIN, R1, "dispatch")))
+call("PUT", f"/rentals/{R1}", ADMIN, {**rbase, "rentAmount": 90000, "signedOn": iso(td), "depositRequired": 200000})
+check("complete with the deposit short refused (409)", (lambda r: r[0] == 409 and "deposit" in r[1].get("message", "").lower())(hdone(ADMIN, R1, "dispatch")))
+check("non-admin cannot override (409)", hdone(PRIYA, R1, "dispatch", {"overrideReason": "Customer will pay tomorrow"})[0] == 409)
+check("admin override needs a reason (409)", hdone(ADMIN, R1, "dispatch", {"overrideReason": "  "})[0] == 409)
+check("refused attempts moved nothing", rget(R1)["contract"]["status"] == "CONFIRMED" and gstat("DG-010") == "RESERVED")
+s, d = hdone(ADMIN, R1, "dispatch", {"overrideReason": "Old customer, balance deposit promised by Friday"})
+g10 = gget("DG-010")
+check("admin override completes the dispatch", s == 200 and d["contract"]["status"] == "ON_RENT" and d["dispatch"]["completed"] is True and d["actions"] == ["RETURN"]
+      and d["contract"]["overrideReason"].startswith("Old customer") and d["contract"]["overrideBy"] == "Rahul Admin", (s, d))
+check("genset is on rent at the site with the dispatch meter", g10["status"] == "ON_RENT" and g10["location"] == "Metro Hospital, Kothrud, Pune" and float(g10["hourMeter"]) == 1600, g10)
+check("completing twice refused (409)", hdone(ADMIN, R1, "dispatch")[0] == 409)
+check("completed dispatch cannot be discarded (409)", call("DELETE", f"/rentals/{R1}/handovers/dispatch", ADMIN)[0] == 409)
+check("terms are locked after dispatch, end date and notes still editable", (lambda r: r[0] == 200 and float(r[1]["contract"]["rentAmount"]) == 90000 and r[1]["contract"]["notes"] == "Extended by a month")(
+      call("PUT", f"/rentals/{R1}", ADMIN, {**rbase, "rentAmount": 1, "notes": "Extended by a month", "expectedEndDate": iso(td + _dt.timedelta(days=120))})))
+check("contract on rent cannot be cancelled (409)", call("POST", f"/rentals/{R1}/cancel", ADMIN)[0] == 409)
+yday = iso(td - _dt.timedelta(days=1))
+check("the signed date can still be recorded after dispatch (signed copy arrives late)", (lambda r: r[0] == 200 and r[1]["contract"]["signedOn"] == yday)(
+      call("PUT", f"/rentals/{R1}", ADMIN, {**rbase, "notes": "Extended by a month", "expectedEndDate": iso(td + _dt.timedelta(days=120)), "signedOn": yday})))
+check("signed date in the future refused", call("PUT", f"/rentals/{R1}", ADMIN, {**rbase, "signedOn": iso(td + _dt.timedelta(days=2))})[0] == 400)
+# the ordinary path, by a user with RENTALS:EDIT
+Q1C = q1c["contract"]["id"]
+call("PUT", f"/rentals/{Q1C}", PRIYA, {**rbase, "gensetId": gid["DG-011"], "signedOn": iso(td), "depositRequired": 170000})
+call("POST", f"/rentals/{Q1C}/confirm", PRIYA)
+dep(PRIYA, Q1C, {"type": "RECEIVED", "amount": 170000, "mode": "Cheque", "reference": "000123"})
+ho(PRIYA, Q1C, "dispatch", {**hbody, "hourMeter": 3210.5})
+hphoto(PRIYA, Q1C, "dispatch")
+s, d = hdone(PRIYA, Q1C, "dispatch")
+check("signed and deposit paid: dispatch completes without override", s == 200 and d["contract"]["status"] == "ON_RENT" and d["contract"]["overrideReason"] is None
+      and d["dispatch"]["userName"] == "Priya Kulkarni" and gstat("DG-011") == "ON_RENT", (s, d.get("contract") if s == 200 else d))
+check("another user cannot correct a completed dispatch (403)", ho(PRIYA, R1, "dispatch", {**hbody, "hourMeter": 1601})[0] == 403)
+s, d = ho(PRIYA, Q1C, "dispatch", {**hbody, "hourMeter": 3215})
+check("the author corrects a completed dispatch; the genset meter follows", s == 200 and float(d["dispatch"]["hourMeter"]) == 3215 and d["dispatch"]["completed"] is True
+      and float(gget("DG-011")["hourMeter"]) == 3215, (s, d.get("dispatch") if s == 200 else d))
+check("a correction cannot blank the meter", ho(PRIYA, Q1C, "dispatch", {**hbody, "hourMeter": None})[0] == 400)
+# return
+s, d = ho(ADMIN, R1, "return", {**hbody, "hourMeter": 1500, "fuelPercent": 40, "receivedBy": "Yard: Suresh", "notes": "Canopy dent on left door"})
+check("return saved as a draft", s == 200 and d["returned"]["completed"] is False and d["contract"]["status"] == "ON_RENT")
+hphoto(ADMIN, R1, "return", "Left door dent")
+check("return with a meter below the dispatch meter refused naming the field", (lambda r: r[0] == 400 and "Hour meter" in r[1].get("message", ""))(hdone(ADMIN, R1, "return")))
+check("return draft: fuel 101 refused", ho(ADMIN, R1, "return", {**hbody, "hourMeter": 1840.5, "fuelPercent": 101})[0] == 400)
+ho(ADMIN, R1, "return", {**hbody, "hourMeter": 1840.5, "fuelPercent": 35, "receivedBy": "Yard: Suresh", "notes": "Canopy dent on left door"})
+s, d = hdone(ADMIN, R1, "return")
+g10 = gget("DG-010")
+check("return completes: contract returned, genset to the yard for checking", s == 200 and d["contract"]["status"] == "RETURNED" and d["actions"] == ["CLOSE"]
+      and g10["status"] == "IN_SERVICE" and g10["location"] is None and float(g10["hourMeter"]) == 1840.5, (s, g10))
+check("a dispatch correction cannot go above the return meter", (lambda r: r[0] == 400 and "Hour meter" in r[1].get("message", ""))(ho(ADMIN, R1, "dispatch", {**hbody, "hourMeter": 2000})))
+s, pdfb = call("GET", f"/rentals/{R1}/handovers/dispatch/sheet", AMIT, raw=True)
+check("dispatch sheet prints for anyone who may view rentals", s == 200 and pdfb[:4] == b"%PDF")
+check("return sheet prints", call("GET", f"/rentals/{R1}/handovers/return/sheet", ADMIN, raw=True)[1][:4] == b"%PDF")
+check("sheet of a handover that does not exist (404)", call("GET", f"/rentals/{Q1C}/handovers/return/sheet", ADMIN, raw=True)[0] == 404)
+for _ in range(29): hphoto(ADMIN, R1, "return")
+check("a handover takes at most 30 photos", len(rget(R1)["returned"]["photos"]) == 30 and hphoto(ADMIN, R1, "return")[0] == 400)
+ph = rget(R1)["returned"]["photos"]
+check("photo removed from a handover", call("DELETE", f"/rentals/{R1}/handovers/return/photos/{ph[-1]['id']}", ADMIN)[0] == 200 and len(rget(R1)["returned"]["photos"]) == 29)
+dph = rget(R1)["dispatch"]["photos"]
+check("the last photo of a completed handover cannot be removed (409)", call("DELETE", f"/rentals/{R1}/handovers/dispatch/photos/{dph[0]['id']}", ADMIN)[0] == 409)
+check("close while deposit is held refused (409)", (lambda r: r[0] == 409 and "deposit" in r[1].get("message", "").lower())(call("POST", f"/rentals/{R1}/close", ADMIN)))
+dep(ADMIN, R1, {"type": "ADJUSTED", "amount": 20000, "note": "Left door dent"}); dep(ADMIN, R1, {"type": "REFUNDED", "amount": 80000})
+s, d = call("POST", f"/rentals/{R1}/close", ADMIN)
+check("contract closes once the deposit is settled", s == 200 and d["contract"]["status"] == "CLOSED" and d["actions"] == [])
+check("closed contract: no deposit entry, no edit, no correction (409)", dep(ADMIN, R1, {"type": "RECEIVED", "amount": 1})[0] == 409
+      and call("PUT", f"/rentals/{R1}", ADMIN, rbase)[0] == 409 and ho(ADMIN, R1, "return", {**hbody, "hourMeter": 1900})[0] == 409)
+check("returned genset goes back to available by hand", call("POST", f"/gensets/{gid['DG-010']}/status", ADMIN, {"status": "AVAILABLE"})[0] == 200)
+s, gd = call("GET", f"/gensets/{gid['DG-010']}", ADMIN)
+check("genset history lists the finished contract", gd["currentContract"] is None and [x["refNo"] for x in gd["pastContracts"]] == [f"RNT/{td.year}/1"], gd)
+# a draft can be thrown away
+dc = rent(ADMIN, {**rbase, "gensetId": gid["DG-010"], "depositRequired": 0})[1]["contract"]["id"]
+call("POST", f"/rentals/{dc}/confirm", ADMIN)
+ho(ADMIN, dc, "dispatch", hbody); hphoto(ADMIN, dc, "dispatch")
+s, _ = call("DELETE", f"/rentals/{dc}/handovers/dispatch", ADMIN)
+check("a draft dispatch is discarded and nothing moved", s == 200 and rget(dc)["dispatch"] is None and rget(dc)["contract"]["status"] == "CONFIRMED" and gstat("DG-010") == "RESERVED")
+ho(ADMIN, dc, "dispatch", hbody)
+check("cancelling a contract with a draft dispatch releases the genset", call("POST", f"/rentals/{dc}/cancel", ADMIN)[0] == 200 and gstat("DG-010") == "AVAILABLE"
+      and call("DELETE", f"/rentals/{dc}", ADMIN)[0] == 200)
+# rentals already running at go-live
+obody = {**rbase, "gensetId": gid["DG-012"], "startDate": iso(td - _dt.timedelta(days=60)), "openingHourMeter": 5200, "depositRequired": 30000}
+check("opening entry is for administrators (403)", call("POST", "/rentals/opening", PRIYA, obody)[0] == 403)
+check("opening entry needs the opening meter", call("POST", "/rentals/opening", ADMIN, {**obody, "openingHourMeter": None})[0] == 400)
+check("opening entry cannot start in the future", call("POST", "/rentals/opening", ADMIN, {**obody, "startDate": iso(td + _dt.timedelta(days=3))})[0] == 400)
+check("opening entry needs a start date and a genset", call("POST", "/rentals/opening", ADMIN, {**obody, "startDate": None})[0] == 400
+      and call("POST", "/rentals/opening", ADMIN, {**obody, "gensetId": None})[0] == 400)
+check("opening entry on a genset already on rent refused (409)", call("POST", "/rentals/opening", ADMIN, {**obody, "gensetId": gid["DG-011"]})[0] == 409)
+s, o = call("POST", "/rentals/opening", ADMIN, obody)
+g12 = gget("DG-012")
+check("opening entry: on rent from a past date, no photo, no deposit gate", s == 200 and o["contract"]["status"] == "ON_RENT" and o["contract"]["openingEntry"] is True
+      and o["contract"]["startDate"] == iso(td - _dt.timedelta(days=60)) and o["dispatch"]["completed"] is True and o["dispatch"]["openingEntry"] is True
+      and o["dispatch"]["photos"] == [] and float(o["dispatch"]["hourMeter"]) == 5200 and g12["status"] == "ON_RENT" and float(g12["hourMeter"]) == 5200
+      and o["actions"] == ["RETURN"], (s, o))
+s, d = dep(ADMIN, o["contract"]["id"], {"type": "RECEIVED", "amount": 30000, "date": iso(td - _dt.timedelta(days=60))})
+check("deposit already held is entered with its real date", s == 200 and d["deposits"][0]["entryDate"] == iso(td - _dt.timedelta(days=60)))
+s, cnt = call("GET", "/gensets/counts", ADMIN)
+check("fleet counts follow the contracts", s == 200 and cnt["ON_RENT"] == 2 and cnt["RESERVED"] == 0, cnt)
+s, free = call("GET", "/rentals/gensets", AMIT)
+check("rental user without fleet rights still gets the free gensets to pick from", call("GET", "/gensets", AMIT)[0] == 403 and s == 200
+      and {g["code"] for g in free} >= {"DG-010"} and all(g["status"] == "AVAILABLE" for g in free) and "DG-011" not in {g["code"] for g in free}, (s, free))
+check("free gensets list needs a rental right", call("GET", "/rentals/gensets", SNEHA)[0] == 403)
+s, a = call("GET", "/admin/activity/audit", ADMIN, params={"module": "RENTALS", "size": 300})
+acts = {x["action"] for x in a["items"]} if s == 200 else set()
+check("dispatch, return, correction, override, opening and close are in the activity log", {"DISPATCH", "RETURN", "CORRECT", "OVERRIDE", "OPENING", "CLOSE"} <= acts
+      and any(x["action"] == "CORRECT" and "3210.5" in (x["detail"] or "") and "3215" in (x["detail"] or "") for x in a["items"]), acts)
+
 # ---------------------------------------------------------------- 12. other company is isolated
 print("\n== Tenant isolation")
 s, r = call("POST", "/auth/register", body={"email": "owner@othersolar.local", "password": "Other@2026x", "companyName": "Other Solar"})
@@ -736,6 +1150,61 @@ check("other company cannot read our photo", call("GET", "/files", OTHER, params
 check("other company cannot read our photo via ../", call("GET", "/files", OTHER, params={"key": f"{r and call('GET','/me',OTHER)[1]['id']}/../{panel}"}, raw=True)[0] == 403)
 s, oa = call("GET", "/admin/activity/audit", OTHER, params={"size": 200})
 check("other company's audit trail is empty of our data", s == 200 and all("Shree Sai" not in (x["detail"] or "") for x in oa["items"]))
+
+# ---------------------------------------------------------------- 13. findings of the whole-branch review
+print("\n== Rental: review findings")
+sid = people["sneha@accuratepowertech.local"]["id"]
+call("PUT", f"/admin/users/{sid}/permissions", ADMIN, {"rights": ["RENTALS:VIEW", "RENTALS:CREATE", "RENTALS:EDIT", "FLEET:VIEW", "FLEET:CREATE"]})
+s, cl = call("GET", "/customers", SNEHA)
+check("a user with only rental rights can load the customer list for a new contract", s == 200 and any(c["id"] == cmetro["id"] for c in cl), s)
+mkg = lambda code: call("POST", "/gensets", ADMIN, {"code": code, "kva": 62.5, "make": "Kirloskar", "model": "KG1", "serialNo": "SN-" + code,
+                                                    "location": "Bhosari yard", "tankLitres": 120})[1]
+x1 = mkg("DG-X1")
+xget = lambda: call("GET", f"/gensets/{x1['id']}", ADMIN)[1]["genset"]
+imp = lambda token, text: call("POST", "/gensets/import", token, params={"commit": "true"}, files={"file": ("f.csv", text.encode(), "text/csv")})
+s, rp = imp(SNEHA, "Code,kVA\r\nDG-X1,125\r\n")
+g = xget()
+check("import without the right to edit gensets leaves an existing genset alone", s == 200 and rp["updated"] == 0 and rp["rows"][0]["status"] == "INVALID"
+      and float(g["kva"]) == 62.5 and g["make"] == "Kirloskar", (s, rp))
+s, rp = imp(ADMIN, "Code,kVA\r\nDG-X1,125\r\n")
+g = xget()
+check("import update keeps what the sheet leaves blank or has no column for", s == 200 and rp["updated"] == 1 and float(g["kva"]) == 125 and g["make"] == "Kirloskar"
+      and g["serialNo"] == "SN-DG-X1" and g["location"] == "Bhosari yard" and float(g["tankLitres"]) == 120, (s, rp, g))
+s, rp = imp(ADMIN, "Code,Serial number,Make,Model,kVA,Phase,Tank litres\r\nDG-X8,,,,62.5,,\r\nDG-X9,,,,770012345678,,\r\nDG-X7,,,,30,,990000000000\r\n")
+check("oversized numbers in the sheet are bad rows, the good row still imports", s == 200 and rp.get("created") == 1
+      and [r["status"] for r in rp.get("rows", [])] == ["NEW", "INVALID", "INVALID"], (s, rp))
+check("tank size out of range refused on the genset form (400)", call("POST", "/gensets", ADMIN, {"code": "DG-X6", "kva": 30, "tankLitres": 990000000000})[0] == 400)
+s, ex = enq(ADMIN, {"customerId": cmetro["id"], "businessLine": "GENSET", "title": "62.5 kVA on rent for site work", "capacity": 62.5})
+xb = {**rbase, "gensetId": x1["id"], "depositRequired": 50000}
+s, cx = rent(ADMIN, {**xb, "enquiryId": ex["enquiry"]["id"]})
+CX = cx["contract"]["id"]
+sd = call("DELETE", f"/enquiries/{ex['enquiry']['id']}", ADMIN)[0]
+cur = rget(CX)["contract"]
+s2 = call("PUT", f"/rentals/{CX}", ADMIN, {**xb, "enquiryId": cur["enquiryId"], "signedOn": iso(td)})[0]
+check("deleting an enquiry unlinks its rental contracts, which can still be saved", sd == 200 and cur["enquiryId"] is None and s2 == 200, (sd, cur["enquiryId"], s2))
+call("PUT", f"/rentals/{CX}", ADMIN, {**xb, "signedOn": iso(td)})
+call("POST", f"/rentals/{CX}/confirm", ADMIN)
+dep(ADMIN, CX, {"type": "RECEIVED", "amount": 50000}); dep(ADMIN, CX, {"type": "REFUNDED", "amount": 50000})
+ho(SNEHA, CX, "dispatch", hbody); hphoto(SNEHA, CX, "dispatch"); hphoto(SNEHA, CX, "dispatch")
+check("deposit received and then refunded does not open the dispatch gate (409)",
+      (lambda r: r[0] == 409 and "eposit" in r[1].get("message", ""))(hdone(SNEHA, CX, "dispatch")))
+dep(ADMIN, CX, {"type": "RECEIVED", "amount": 50000})
+check("dispatch completes once the deposit is held", hdone(SNEHA, CX, "dispatch")[0] == 200 and rget(CX)["contract"]["status"] == "ON_RENT")
+xph = rget(CX)["dispatch"]["photos"]
+check("photo of a completed dispatch cannot be removed by someone who did not record it (403)",
+      call("DELETE", f"/rentals/{CX}/handovers/dispatch/photos/{xph[0]['id']}", PRIYA)[0] == 403)
+check("photo cannot be added to a completed dispatch by someone who did not record it (403)", hphoto(PRIYA, CX, "dispatch")[0] == 403)
+sdel = call("DELETE", f"/rentals/{CX}/handovers/dispatch/photos/{xph[0]['id']}", ADMIN)[0]
+s, au = call("GET", "/admin/activity/audit", ADMIN, params={"size": 40})
+check("removing a photo from a completed dispatch is logged", sdel == 200 and any("photo" in (x["detail"] or "").lower() and cx["contract"]["refNo"] in (x["detail"] or "")
+                                                                                 for x in au["items"]), sdel)
+s, rp = imp(ADMIN, "Code,kVA,Location,Hour meter\r\nDG-X1,125,Yard B,5\r\n")
+g = xget()
+check("import does not move or re-meter a genset that is out on rent", s == 200 and g["location"] == rbase["siteAddress"] and float(g["hourMeter"]) == 1600, (s, g))
+got = []
+ts = [threading.Thread(target=lambda: got.append(dep(ADMIN, CX, {"type": "REFUNDED", "amount": 50000})[0])) for _ in range(2)]
+[t.start() for t in ts]; [t.join() for t in ts]
+check("two refunds of the whole deposit at the same moment: one goes through, one is refused", sorted(got) == [200, 409] and held(CX) == 0, (got, held(CX)))
 
 ok = sum(1 for r in results if r[0]); bad = [r for r in results if not r[0]]
 print(f"\n{ok}/{len(results)} checks passed")

@@ -29,6 +29,8 @@ public class EnquiryController {
     private final QuotationRepo quotations;
     private final AuditService audit;
     private final NumberingLock numbering;
+    private final RentalContractRepo rentals;
+    private final GensetRepo gensets;
 
     record Save(Long customerId, String businessLine, String title, BigDecimal capacity, String source, Long ownerId,
                 BigDecimal expectedValue, LocalDate nextFollowUp, String notes, String orderNo, LocalDate orderDate, BigDecimal orderValue,
@@ -41,8 +43,9 @@ public class EnquiryController {
                BigDecimal capacity, String source, Long ownerId, String ownerName, String stage, String stageLabel, LocalDate stageDate,
                BigDecimal expectedValue, LocalDate nextFollowUp, BigDecimal orderValue, long quotationCount, Instant updatedAt) {}
     record QuoteRef(Long id, String docType, String refNo, LocalDate quoteDate, BigDecimal total) {}
+    record RentalRef(Long id, String refNo, String status, String statusLabel, String gensetCode, LocalDate startDate) {}
     record Detail(Enquiry enquiry, Customer customer, String ownerName, String stageLabel, List<EnquiryEvent> events, List<QuoteRef> quotations,
-                  List<EnquiryPhoto> photos) {}
+                  List<EnquiryPhoto> photos, List<RentalRef> rentals) {}
     record Stats(Map<String, Long> byStage, BigDecimal openValue, BigDecimal wonValueThisYear, long wonThisYear, long lostThisYear, List<Row> followUps) {}
 
     // ------------------------------------------------------------------ read
@@ -92,7 +95,16 @@ public class EnquiryController {
                 .filter(x -> me.seesAllQuotations() || Objects.equals(x.getCreatedBy(), me.userId()))   // "own only" also applies here
                 .map(x -> new QuoteRef(x.getId(), x.getDocType(), x.getRefNo(), x.getQuoteDate(), x.getTotal())).toList();
         return new Detail(e, c, names(me).get(e.getOwnerId()), stage(e).label, events.findByEnquiryIdOrderByIdDesc(e.getId()), q,
-                photos.findByEnquiryIdOrderByIdAsc(e.getId()));
+                photos.findByEnquiryIdOrderByIdAsc(e.getId()), rentalsOf(e, me));
+    }
+
+    /** Rental contracts made for this enquiry, for people who may see rentals. */
+    private List<RentalRef> rentalsOf(Enquiry e, AuthUser me) {
+        if (!me.can(AppModule.RENTALS, Right.VIEW)) return List.of();
+        return rentals.findByTenantIdAndEnquiryIdOrderByIdDesc(me.tenantId(), e.getId()).stream()
+                .map(c -> new RentalRef(c.getId(), c.getRefNo(), c.getStatus(), c.statusValue().label,
+                        c.getGensetId() == null ? null : gensets.findByIdAndTenantId(c.getGensetId(), me.tenantId()).map(GensetUnit::getCode).orElse(null),
+                        c.getStartDate())).toList();
     }
 
     // ------------------------------------------------------------------ write
@@ -215,6 +227,7 @@ public class EnquiryController {
     public void delete(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
         Enquiry e = find(id, me);
         for (Quotation q : quotations.findByOwnerIdAndEnquiryIdOrderByIdDesc(me.tenantId(), e.getId())) q.setEnquiryId(null);
+        for (RentalContract c : rentals.findByTenantIdAndEnquiryIdOrderByIdDesc(me.tenantId(), e.getId())) c.setEnquiryId(null);
         events.deleteByEnquiryId(e.getId());
         for (EnquiryPhoto p : photos.findByEnquiryIdOrderByIdAsc(e.getId())) { photos.delete(p); removeFile(p); }
         audit.log(me, AppModule.ENQUIRIES, "DELETE", "Enquiry", e.getId(), e.getRefNo() + " " + e.getTitle());

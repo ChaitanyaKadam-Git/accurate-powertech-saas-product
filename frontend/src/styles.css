@@ -267,10 +267,11 @@ details summary { cursor:pointer; font-weight:600; }
 .badge { display:inline-block; padding:2px 10px; border-radius:999px; font-size:12px; font-weight:600; background:var(--bg); border:1px solid var(--line); color:var(--muted); }
 .badge.ok { color:var(--ok); border-color:rgba(21,128,61,.35); background:rgba(21,128,61,.08); }
 .badge.off { color:var(--danger); border-color:rgba(220,38,38,.35); background:rgba(220,38,38,.07); }
+.badge.info { color:#2563eb; border-color:rgba(37,99,235,.35); background:rgba(37,99,235,.08); }
 .badge.warn { color:#b45309; border-color:rgba(245,158,11,.45); background:rgba(245,158,11,.1); }
 .toolbar { display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin-bottom:14px; }
 .toolbar > * { margin:0; } .toolbar label { min-width:150px; } .toolbar input, .toolbar select { height:40px; }
-button.ghost { background:var(--bg); color:var(--ink); border:1px solid var(--line); }
+button.ghost, .btn.ghost { background:var(--bg); color:var(--ink); border:1px solid var(--line); }
 button.warn { background:#d97706; }
 .modal-bg { position:fixed; inset:0; background:rgba(2,6,23,.55); z-index:100; display:grid; grid-template-columns:minmax(0, 1fr); place-items:start center; overflow:auto; padding:40px 14px; }
 .modal { background:var(--surface); border:1px solid var(--line); border-radius:18px; box-shadow:var(--shadow); padding:24px; width:100%; max-width:640px; min-width:0; justify-self:center; }

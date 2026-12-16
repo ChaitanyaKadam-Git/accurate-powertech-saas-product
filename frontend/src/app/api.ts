@@ -62,6 +62,7 @@ export interface EnquiryDetail {
   enquiry: Enquiry; customer: Customer | null; ownerName: string | null; stageLabel: string; events: EnquiryEvent[];
   quotations: { id: number; docType: string; refNo: string; quoteDate: string; total: number }[];
   photos: EnquiryPhoto[];
+  rentals: { id: number; refNo: string; status: string; statusLabel: string; gensetCode: string | null; startDate: string | null }[];
 }
 export interface EnquiryStats { byStage: Record<string, number>; openValue: number; wonValueThisYear: number; wonThisYear: number; lostThisYear: number; followUps: EnquiryRow[]; }
 export interface CustomerHistory { customer: Customer; enquiryIds: number[]; statements: { id: number; refNo: string; businessLine: string; quoteDate: string; total: number; enquiryId: number | null }[]; }
@@ -78,7 +79,7 @@ export interface Quote {
   coverImageKey: string; signatoryName: string; signatoryTitle: string; signatoryPhone: string; signatoryEmail: string;
   items: Item[];
 }
-export interface Summary { id: number; docType: string; sourceId?: number | null; businessLine: string; enquiryId?: number | null; customerId?: number | null; customerCode?: string | null; refNo: string; clientName: string; projectLocation: string; quoteDate: string; total: number; createdBy: string; }
+export interface Summary { id: number; docType: string; sourceId?: number | null; businessLine: string; enquiryId?: number | null; customerId?: number | null; customerCode?: string | null; refNo: string; clientName: string; projectLocation: string; quoteDate: string; total: number; createdBy: string; rental?: boolean; }
 export interface Section { id: number; sectionKey: string; businessLine?: string; title: string; content: string; }
 export interface Company {
   companyName: string; address: string; logoKey: string | null; coverImageKey: string | null; diagramImageKey: string | null;
@@ -95,6 +96,57 @@ export interface Part {
 }
 export interface PartImportRow { row: number; name: string; make: string | null; category: string | null; uom: string | null; unitPrice: number; line: string; status: 'NEW' | 'UPDATE' | 'ERROR'; errors: string[]; }
 export interface PartImportReport { committed: boolean; update: boolean; total: number; newCount: number; updateCount: number; invalid: number; created: number; updated: number; rows: PartImportRow[]; }
+/** Masters > Genset fleet: one row per physical genset the company owns. status and hourMeter are written by the server. */
+export interface Genset {
+  id?: number; code: string; serialNo: string | null; make: string | null; model: string | null; kva: number | null; phase: string;
+  tankLitres: number | null; yearOfManufacture: number | null; hourMeter?: number | null; status?: string; statusLabel?: string;
+  location: string | null; productId?: number | null; notes: string | null; active: boolean; createdAt?: string; updatedAt?: string;
+}
+export interface GensetContractRef { id: number; refNo: string; status: string; statusLabel: string; customerName: string; startDate: string | null; expectedEndDate: string | null; }
+export interface GensetDetail { genset: Genset; currentContract: GensetContractRef | null; pastContracts: GensetContractRef[]; }
+export interface GensetImportRow { row: number; code: string | null; kva: number | null; status: 'NEW' | 'UPDATE' | 'INVALID'; reason: string | null; }
+export interface GensetImportReport { committed: boolean; total: number; newCount: number; updateCount: number; invalid: number; created: number; updated: number; rows: GensetImportRow[]; }
+/** Genset statuses. "manual" ones can be set by hand; Reserved and On rent are set only by a rental contract. */
+export const GENSET_STATUSES = [
+  { key: 'AVAILABLE', label: 'Available', manual: true, tone: 'green' },
+  { key: 'RESERVED', label: 'Reserved', manual: false, tone: 'violet' },
+  { key: 'ON_RENT', label: 'On rent', manual: false, tone: 'blue' },
+  { key: 'IN_SERVICE', label: 'In service', manual: true, tone: 'amber' },
+  { key: 'BREAKDOWN', label: 'Breakdown', manual: true, tone: 'red' },
+];
+/** Workspace > Rental contracts: one genset on rent to one customer. */
+export interface RentalContract {
+  id?: number; refNo?: string; customerId: number | null; enquiryId?: number | null; quotationId?: number | null; gensetId: number | null;
+  siteAddress: string | null; siteContact: string | null; sitePhone: string | null; startDate: string | null; expectedEndDate: string | null;
+  rentBasis: string; rentAmount: number | null; hoursIncluded: number | null; extraHourRate: number | null; fuelBy: string;
+  depositRequired: number | null; transportCharge: number | null; operatorCharge: number | null; signedOn: string | null; notes: string | null;
+  status?: string; openingEntry?: boolean; overrideReason?: string | null; overrideBy?: string | null; createdAt?: string; updatedAt?: string;
+  openingHourMeter?: number | null;
+}
+export interface RentalRow {
+  id: number; refNo: string; status: string; statusLabel: string; customerId: number; customerName: string; gensetId: number | null;
+  gensetCode: string | null; kva: number | null; startDate: string | null; expectedEndDate: string | null; rentBasis: string; rentAmount: number;
+  depositRequired: number; depositHeld: number;
+}
+export interface DepositEntry { id: number; type: string; amount: number; entryDate: string; mode: string | null; reference: string | null; note: string | null; userName: string | null; at: string; }
+export interface PhotoItem { id: number; imageKey: string; caption?: string | null; userName: string | null; at: string; }
+export interface HandoverLine { item: string; ok: boolean | null; remark: string; }
+export interface Handover {
+  id?: number; kind?: string; at: string | null; hourMeter: number | null; fuelPercent: number | null; checklist: HandoverLine[];
+  receivedBy: string | null; receivedPhone: string | null; vehicleNo: string | null; challanNo: string | null; notes: string | null;
+  completed?: boolean; completedAt?: string | null; openingEntry?: boolean; userId?: number; userName?: string | null; photos?: PhotoItem[];
+}
+export interface RentalDetail {
+  contract: RentalContract; customer: Customer | null; genset: Genset | null; statusLabel: string; depositHeld: number; deposits: DepositEntry[];
+  dispatch: Handover | null; returned: Handover | null; photos: PhotoItem[]; quotationRef: { id: number; refNo: string } | null;
+  enquiryRef: { id: number; refNo: string } | null; actions: string[];
+}
+export const RENTAL_STATUSES = [
+  { key: 'DRAFT', label: 'Draft' }, { key: 'CONFIRMED', label: 'Confirmed' }, { key: 'ON_RENT', label: 'On rent' },
+  { key: 'RETURNED', label: 'Returned' }, { key: 'CLOSED', label: 'Closed' }, { key: 'CANCELLED', label: 'Cancelled' },
+];
+export function rentalBadge(status?: string) { return status === 'ON_RENT' ? 'info' : status === 'CONFIRMED' ? 'warn' : status === 'CLOSED' ? 'ok' : status === 'CANCELLED' ? 'off' : ''; }
+
 /** A product's part: the master part (read-only values) and the quantity. */
 export interface ProductPart {
   id?: number; partId: number | null; qty: number;
@@ -205,6 +257,51 @@ export class Api {
     return this.http.post<PartImportReport>('/api/parts/import', fd, { params: { commit, update } });
   }
   deletePart(id: number) { return this.http.delete(`/api/parts/${id}`); }
+
+  rentals(params: Record<string, string> = {}) { return this.http.get<RentalRow[]>('/api/rentals', { params }); }
+  rental(id: number) { return this.http.get<RentalDetail>(`/api/rentals/${id}`); }
+  rentalGensets() { return this.http.get<Genset[]>('/api/rentals/gensets'); }
+  rentalChecklist() { return this.http.get<string[]>('/api/rentals/checklist'); }
+  createRental(c: Partial<RentalContract>) { return this.http.post<RentalDetail>('/api/rentals', c); }
+  createOpeningRental(c: Partial<RentalContract>) { return this.http.post<RentalDetail>('/api/rentals/opening', c); }
+  updateRental(id: number, c: RentalContract) { return this.http.put<RentalDetail>(`/api/rentals/${id}`, c); }
+  rentalAction(id: number, action: 'confirm' | 'cancel' | 'close') { return this.http.post<RentalDetail>(`/api/rentals/${id}/${action}`, {}); }
+  swapRentalGenset(id: number, gensetId: number) { return this.http.post<RentalDetail>(`/api/rentals/${id}/swap`, { gensetId }); }
+  deleteRental(id: number) { return this.http.delete(`/api/rentals/${id}`); }
+  addRentalDeposit(id: number, e: { type: string; amount: number | null; date: string | null; mode: string; reference: string; note: string }) { return this.http.post<RentalDetail>(`/api/rentals/${id}/deposits`, e); }
+  deleteRentalDeposit(id: number, entryId: number) { return this.http.delete<RentalDetail>(`/api/rentals/${id}/deposits/${entryId}`); }
+  addRentalPhoto(id: number, file: File) { const fd = new FormData(); fd.append('file', file); return this.http.post<RentalDetail>(`/api/rentals/${id}/photos`, fd); }
+  deleteRentalPhoto(id: number, photoId: number) { return this.http.delete<RentalDetail>(`/api/rentals/${id}/photos/${photoId}`); }
+  saveHandover(id: number, kind: string, h: Handover) { return this.http.put<RentalDetail>(`/api/rentals/${id}/handovers/${kind}`, h); }
+  discardHandover(id: number, kind: string) { return this.http.delete<RentalDetail>(`/api/rentals/${id}/handovers/${kind}`); }
+  completeHandover(id: number, kind: string, overrideReason?: string) { return this.http.post<RentalDetail>(`/api/rentals/${id}/handovers/${kind}/complete`, { overrideReason: overrideReason || null }); }
+  addHandoverPhoto(id: number, kind: string, file: File, caption: string) {
+    const fd = new FormData(); fd.append('file', file);
+    return this.http.post<RentalDetail>(`/api/rentals/${id}/handovers/${kind}/photos`, fd, { params: caption ? { caption } : {} });
+  }
+  deleteHandoverPhoto(id: number, kind: string, photoId: number) { return this.http.delete<RentalDetail>(`/api/rentals/${id}/handovers/${kind}/photos/${photoId}`); }
+  /** Opens the printable dispatch / return sheet in a new tab. */
+  handoverSheet(id: number, kind: string) { this.openPdf(`/api/rentals/${id}/handovers/${kind}/sheet`); }
+  private openPdf(url: string) {
+    const tab = window.open('', '_blank');   // opened during the click, so popup blockers allow it
+    this.http.get(url, { responseType: 'blob' }).subscribe({
+      next: b => { const u = URL.createObjectURL(b); if (tab) tab.location.href = u; else window.open(u, '_blank'); },
+      error: () => tab?.close(),
+    });
+  }
+
+  gensets(params: Record<string, string> = {}) { return this.http.get<Genset[]>('/api/gensets', { params }); }
+  gensetCounts() { return this.http.get<Record<string, number>>('/api/gensets/counts'); }
+  genset(id: number) { return this.http.get<GensetDetail>(`/api/gensets/${id}`); }
+  saveGenset(g: Genset) { return g.id ? this.http.put<Genset>(`/api/gensets/${g.id}`, g) : this.http.post<Genset>('/api/gensets', g); }
+  setGensetStatus(id: number, status: string) { return this.http.post<Genset>(`/api/gensets/${id}/status`, { status }); }
+  deleteGenset(id: number) { return this.http.delete(`/api/gensets/${id}`); }
+  gensetImportTemplate(format: string) { this.saveBlob('/api/gensets/import/template', `genset-fleet-template.${format}`, { format }); }
+  importGensets(file: File, commit: boolean) {
+    const fd = new FormData();
+    fd.append('file', file);
+    return this.http.post<GensetImportReport>('/api/gensets/import', fd, { params: { commit } });
+  }
   products(line?: string) { return this.http.get<Product[]>('/api/products', { params: line ? { line } : {} }); }
   saveProduct(p: Product) { return p.id ? this.http.put<Product>(`/api/products/${p.id}`, p) : this.http.post<Product>('/api/products', p); }
   cloneProduct(id: number) { return this.http.post<Product>(`/api/products/${id}/clone`, {}); }

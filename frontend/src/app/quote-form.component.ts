@@ -17,13 +17,18 @@ const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() 
         @if (enquiryRef) { <a class="badge" [routerLink]="['/enquiries', form.value.enquiryId]">For {{ enquiryRef }}</a> }
         @if (customerCode) { <a class="code" [routerLink]="['/customers', form.value.customerId]">{{ customerCode }}</a> }</h1>
         <p class="muted">{{ id ? (form.value.clientName || '') : 'Client details, PDF sections and items for a new proposal.' }}</p></div>
-      @if (invoicesOn && id && auth.can('QUOTATIONS', 'CREATE') && form.value.docType !== 'INVOICE') {
+      @if (id && form.value.rental && auth.can('RENTALS', 'CREATE')) {
+        <div><button type="button" [disabled]="form.dirty" [title]="form.dirty ? 'Save the quotation first' : ''" (click)="createRental()">Create rental contract</button></div>
+      }
+      @if (invoicesOn && id && auth.can('QUOTATIONS', 'CREATE') && form.value.docType !== 'INVOICE' && !form.value.rental) {
         <div>
           @if (form.value.docType === 'QUOTATION') { <button type="button" class="ghost" (click)="convert('PROFORMA')">Create proforma</button> }
           <button type="button" (click)="convert('INVOICE')">Create tax invoice</button>
         </div>
       }
     </div>
+
+    @if (rentalError) { <p class="error">{{ rentalError }}</p> }
 
     @if (!id) {
       <div class="card">
@@ -88,6 +93,25 @@ const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() 
           @if (form.controls.gstPercent.invalid) { <span class="error small">GST cannot be negative.</span> }</label>
         <label class="check"><input type="checkbox" formControlName="showItemPrices" /> Show item prices in the list</label>
       </div>
+
+      @if (canBeRental) {
+        <div class="card">
+          <label class="check" style="margin:0"><input type="checkbox" formControlName="rental" /> <b>Rental quotation</b> (the genset is given on rent, not sold)</label>
+          @if (form.value.rental) {
+            <p class="hint">The PDF shows these rental terms instead of a project price. Items below become one-time charges such as transport or installation. An accepted rental quotation becomes a rental contract, not an invoice.</p>
+            <div class="grid">
+              <label>Rent charged per<select formControlName="rentBasis"><option value="MONTH">Month</option><option value="DAY">Day</option></select></label>
+              <label><span>Rent per genset (&#8377;, excl. GST) <span class="req">*</span></span><input type="number" min="0" formControlName="rentAmount" (keydown)="blockSign($event)" /></label>
+              <label>Number of gensets<input type="number" min="1" max="50" formControlName="rentalQuantity" (keydown)="blockSign($event)" /></label>
+              <label>Rental period ({{ form.value.rentBasis === 'DAY' ? 'days' : 'months' }})<input type="number" min="1" formControlName="rentalPeriod" (keydown)="blockSign($event)" /></label>
+              <label>Running hours included per {{ form.value.rentBasis === 'DAY' ? 'day' : 'month' }}<input type="number" min="0" formControlName="hoursIncluded" (keydown)="blockSign($event)" /></label>
+              <label>Extra hour rate (&#8377;)<input type="number" min="0" formControlName="extraHourRate" (keydown)="blockSign($event)" /></label>
+              <label>Diesel by<select formControlName="fuelBy"><option value="CUSTOMER">Customer</option><option value="OWNER">Us (charged at actuals)</option></select></label>
+              <label>Security deposit per genset (&#8377;)<input type="number" min="0" formControlName="depositAmount" (keydown)="blockSign($event)" /></label>
+            </div>
+          }
+        </div>
+      }
 
       <div class="card">
         <div class="row"><h3>PDF sections ({{ sections.length }})</h3><button type="button" (click)="addSection()">Add section</button></div>
@@ -175,7 +199,7 @@ const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() 
       </div>
 
       <div class="card">
-        <div class="row"><h3>Items ({{ items.length }})</h3>
+        <div class="row"><h3>{{ form.value.rental && canBeRental ? 'One-time charges' : 'Items' }} ({{ items.length }})</h3>
           <div>
             @if (items.length) { <button type="button" class="ghost danger" (click)="removeAll()">Remove all</button> }
             <button type="button" (click)="addItem()">Add item</button>
@@ -265,6 +289,8 @@ export class QuoteFormComponent implements OnInit {
   get docLabel() { return docTypeOf(this.form.value.docType).label; }
   get customerCode() { return this.customers.find(c => c.id === this.form.value.customerId)?.code ?? ''; }
   get line() { return lineOf(this.form.value.businessLine); }
+  /** Rental terms exist only on a genset quotation. */
+  get canBeRental() { return this.form.value.businessLine === 'GENSET' && this.form.value.docType === 'QUOTATION'; }
 
   form = this.fb.nonNullable.group({
     businessLine: 'SOLAR',
@@ -284,6 +310,8 @@ export class QuoteFormComponent implements OnInit {
     clientAddress: '', contactPerson: '', phone: ['', Validators.pattern(/^\d{0,10}$/)], projectLocation: '',
     capacityKw: [30, Validators.min(0)], gstPercent: [8.9, Validators.min(0)], showItemPrices: true,
     coverImageKey: '', signatoryName: '', signatoryTitle: '', signatoryPhone: '', signatoryEmail: '',
+    rental: false, rentBasis: 'MONTH', rentAmount: null as number | null, rentalPeriod: null as number | null, hoursIncluded: null as number | null,
+    extraHourRate: null as number | null, fuelBy: 'CUSTOMER', depositAmount: null as number | null, rentalQuantity: 1 as number | null,
     items: this.fb.array<any>([]),
     sections: this.fb.array<any>([]),
   });
@@ -464,6 +492,17 @@ export class QuoteFormComponent implements OnInit {
   }
 
   /** Proforma / tax invoice from this document (from its last saved version). */
+  rentalError = '';
+  /** An accepted rental quotation becomes a rental contract (one per genset quoted). */
+  createRental() {
+    if (!confirm('Create a rental contract from this quotation? Its rental terms are copied to the contract.')) return;
+    this.rentalError = '';
+    this.api.createRental({ quotationId: this.id! }).subscribe({
+      next: d => this.router.navigate(['/rentals', d.contract.id]),
+      error: e => (this.rentalError = e.error?.message || 'The rental contract could not be created.'),
+    });
+  }
+
   convert(type: string) {
     const label = docTypeOf(type).label.toLowerCase();
     if (this.form.dirty && !confirm(`Unsaved changes are not copied. Create the ${label} from the last saved version?`)) return;
@@ -580,6 +619,9 @@ export class QuoteFormComponent implements OnInit {
     }
     if (this.form.invalid) { this.form.markAllAsTouched(); this.error = this.form.controls.phone.invalid ? 'Phone must be digits only, up to 10 digits.' : this.form.controls.capacityKw.invalid ? 'Capacity cannot be negative.' : this.form.controls.gstPercent.invalid ? 'GST cannot be negative.' : 'Enter the client name.'; return; }
     const raw: any = this.form.getRawValue();
+    raw.rental = !!raw.rental && this.canBeRental;
+    for (const k of ['rentAmount', 'rentalPeriod', 'hoursIncluded', 'extraHourRate', 'depositAmount', 'rentalQuantity']) if (raw[k] === '' || !raw.rental) raw[k] = null;
+    if (raw.rental && !(Number(raw.rentAmount) > 0)) { this.error = 'Enter the rent amount for the rental quotation.'; return; }
     const body: any = { ...raw, sections: raw.sections.map((x: any, n: number) => ({ ...x, position: n })), id: this.id };
     this.api.save(body).subscribe({
       next: q => { if (downloadPdf) this.api.download(q.id!, q.refNo); this.router.navigate(q.enquiryId ? ['/enquiries', q.enquiryId] : ['/statements']); },
