@@ -2,7 +2,7 @@ import { Component, OnInit, inject } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { Api, Enquiry, EnquiryDetail, LINES, SOURCES, STAGES, docTypeOf, lineOf, stageOf } from './api';
+import { Api, Enquiry, EnquiryDetail, EnquiryPhoto, LINES, SOURCES, STAGES, docTypeOf, lineOf, stageOf } from './api';
 import { AuthService } from './auth';
 import { IconComponent } from './icon.component';
 
@@ -11,9 +11,8 @@ const KIND: Record<string, string> = { CREATED: 'Created', STAGE: 'Stage', CALL:
 
 /** One enquiry: where it is in the customer flow, its details and dates, its statements and its timeline. */
 @Component({
-  standalone: true,
-  imports: [FormsModule, DatePipe, DecimalPipe, RouterLink, IconComponent],
-  template: `
+    imports: [FormsModule, DatePipe, DecimalPipe, RouterLink, IconComponent],
+    template: `
     <p><a routerLink="/enquiries">&larr; All enquiries</a></p>
     @if (d; as d) {
       <div class="page-h">
@@ -85,6 +84,30 @@ const KIND: Record<string, string> = { CREATED: 'Created', STAGE: 'Stage', CALL:
       </div>
 
       <div class="card">
+        <div class="card-h">
+          <div><h3>Site photos ({{ d.photos.length }})</h3><p>Photos of the customer's site from the site visit / survey.</p></div>
+          @if (canEdit) {
+            <label class="filebtn">{{ uploading ? 'Uploading ' + uploadDone + ' of ' + uploadTotal + ' ...' : 'Add photos' }}
+              <input type="file" accept="image/*" multiple hidden [disabled]="uploading > 0" (change)="pickPhotos($event)" />
+            </label>
+          }
+        </div>
+        <div class="photos">
+          @for (p of d.photos; track p.id) {
+            <div class="thumb">
+              @if (thumbs[p.id]; as src) {
+                <button type="button" class="link" (click)="view = p" [attr.aria-label]="'Open photo added by ' + (p.userName || 'unknown')"><img [src]="src" alt="Site photo" /></button>
+              } @else { <span class="muted small">Loading ...</span> }
+              <span class="muted small">{{ p.at | date: 'dd MMM' }} · {{ p.userName }}</span>
+              @if (canEdit) { <button type="button" class="link danger" (click)="removePhoto(p)">Remove</button> }
+            </div>
+          }
+        </div>
+        @if (!d.photos.length) { <p class="muted">No site photos yet.</p> }
+        @if (photoError) { <p class="error">{{ photoError }}</p> }
+      </div>
+
+      <div class="card">
         <div class="card-h"><div><h3>Timeline</h3><p>Calls, visits, notes and every stage change.</p></div></div>
         @if (canEdit) {
           <div class="note-form">
@@ -127,9 +150,22 @@ const KIND: Record<string, string> = { CREATED: 'Created', STAGE: 'Stage', CALL:
           }
           @if (mv.stage === 'LOST') { <label class="wide"><span>Why was it lost? <span class="req">*</span></span><input [(ngModel)]="mv.lostReason" placeholder="Price, competitor, project dropped, no response ..." /></label> }
           <label class="wide">Note<textarea rows="2" [(ngModel)]="mv.note"></textarea></label>
+          @if (mv.stage === 'SITE_VISIT') {
+            <label class="wide">Site photos (you can choose several)
+              <input type="file" accept="image/*" multiple (change)="mvFiles = filesOf($event)" />
+              @if (mvFiles.length) { <span class="muted small">{{ mvFiles.length }} photo(s) will be added to the enquiry.</span> }
+            </label>
+          }
         </div>
         @if (formError) { <p class="error">{{ formError }}</p> }
         <div style="margin-top:12px"><button [disabled]="busy" (click)="move()">Save</button><button class="ghost" (click)="mv = null">Cancel</button></div>
+      </div></div>
+    }
+
+    @if (view; as v) {
+      <div class="modal-bg" (click)="view = null"><div class="modal" (click)="$event.stopPropagation()">
+        <div class="modal-h"><h3>Site photo · {{ v.at | date: 'dd MMM yyyy' }} · {{ v.userName }}</h3><button class="icon-btn" (click)="view = null" aria-label="Close"><app-icon name="x" /></button></div>
+        <img [src]="thumbs[v.id]" alt="Site photo" style="max-width:100%; max-height:75vh; display:block; margin:0 auto; border-radius:8px" />
       </div></div>
     }
 
@@ -159,7 +195,7 @@ const KIND: Record<string, string> = { CREATED: 'Created', STAGE: 'Stage', CALL:
         <div style="margin-top:12px"><button [disabled]="busy" (click)="saveEdit()">Save changes</button><button class="ghost" (click)="f = null">Cancel</button></div>
       </div></div>
     }
-  `,
+  `
 })
 export class EnquiryDetailComponent implements OnInit {
   private api = inject(Api);
@@ -175,6 +211,11 @@ export class EnquiryDetailComponent implements OnInit {
   mv: { stage: string; date: string; note: string; lostReason: string; orderNo: string; orderValue: number | null; warrantyUntil: string | null; amcUntil: string | null } | null = null;
   f: Enquiry | null = null;
   error = ''; formError = ''; busy = false;
+  /** Picture of each photo, by photo id (fetched with the sign-in token, so a plain image address would not work). */
+  thumbs: Record<number, string> = {};
+  view: EnquiryPhoto | null = null;
+  mvFiles: File[] = [];
+  uploading = 0; uploadDone = 0; uploadTotal = 0; photoError = '';
 
   get canEdit() { return this.auth.can('ENQUIRIES', 'EDIT'); }
   get pos() { return this.d ? (this.d.enquiry.stage === 'LOST' ? -1 : this.flow.findIndex(s => s.key === this.d!.enquiry.stage)) : 0; }
@@ -192,11 +233,11 @@ export class EnquiryDetailComponent implements OnInit {
     this.route.paramMap.subscribe(p => this.load(+p.get('id')!));
     this.api.enquiryOwners().subscribe(o => (this.owners = o));
   }
-  load(id: number) { this.api.enquiry(id).subscribe({ next: d => (this.d = d), error: e => (this.error = e.error?.message || 'Could not load the enquiry') }); }
+  load(id: number) { this.api.enquiry(id).subscribe({ next: d => { this.d = d; this.loadThumbs(); }, error: e => (this.error = e.error?.message || 'Could not load the enquiry') }); }
 
   openMove(stage: string) {
     const e = this.d!.enquiry;
-    this.formError = '';
+    this.formError = ''; this.mvFiles = [];
     this.mv = { stage, date: today(), note: '', lostReason: '', orderNo: e.orderNo ?? '', orderValue: e.orderValue ?? e.expectedValue ?? null,
       warrantyUntil: e.warrantyUntil ?? null, amcUntil: e.amcUntil ?? null };
   }
@@ -205,9 +246,52 @@ export class EnquiryDetailComponent implements OnInit {
     if (this.mv.stage === 'LOST' && !this.mv.lostReason.trim()) { this.formError = 'Enter why the enquiry was lost.'; return; }
     this.busy = true; this.formError = '';
     this.api.moveEnquiry(this.d.enquiry.id!, this.mv).subscribe({
-      next: d => { this.busy = false; this.d = d; this.mv = null; },
+      next: d => { this.busy = false; this.d = d; this.mv = null; this.uploadPhotos(this.mvFiles); this.mvFiles = []; },
       error: e => { this.busy = false; this.formError = e.error?.message || 'Could not change the stage'; },
     });
+  }
+
+  filesOf(ev: Event) { return Array.from((ev.target as HTMLInputElement).files ?? []); }
+  pickPhotos(ev: Event) {
+    const input = ev.target as HTMLInputElement;
+    this.uploadPhotos(this.filesOf(ev));
+    input.value = '';   // choosing the same file again must fire "change"
+  }
+  /** One request per photo, one after another: several phone photos together would pass the upload size limit. */
+  uploadPhotos(files: File[]) {
+    if (!this.d || !files.length || this.uploading) return;
+    const id = this.d.enquiry.id!;
+    const failed: string[] = [];
+    this.photoError = ''; this.uploading = files.length; this.uploadTotal = files.length; this.uploadDone = 0;
+    const step = (i: number) => {
+      if (i >= files.length) {
+        this.uploading = 0;
+        if (failed.length) this.photoError = 'Not added: ' + failed.join('; ');
+        return;
+      }
+      this.uploadDone = i + 1;
+      this.api.addEnquiryPhoto(id, files[i]).subscribe({
+        next: d => { if (this.d?.enquiry.id === id) { this.d = d; this.loadThumbs(); } step(i + 1); },
+        error: e => { failed.push(files[i].name + ' (' + (e.status === 413 ? 'larger than 20 MB' : e.error?.message || 'upload failed') + ')'); step(i + 1); },
+      });
+    };
+    step(0);
+  }
+  removePhoto(p: EnquiryPhoto) {
+    if (!this.d || !confirm('Remove this site photo?')) return;
+    this.photoError = '';
+    this.api.deleteEnquiryPhoto(this.d.enquiry.id!, p.id).subscribe({
+      next: d => { this.d = d; this.loadThumbs(); },
+      error: e => (this.photoError = e.error?.message || 'Could not remove the photo'),
+    });
+  }
+  private loadThumbs() {
+    const keep = new Set((this.d?.photos ?? []).map(p => p.id));
+    for (const id of Object.keys(this.thumbs).map(Number)) if (!keep.has(id)) { URL.revokeObjectURL(this.thumbs[id]); delete this.thumbs[id]; }
+    for (const p of this.d?.photos ?? []) {
+      if (this.thumbs[p.id]) continue;
+      this.api.image(p.imageKey).subscribe({ next: b => (this.thumbs[p.id] = URL.createObjectURL(b)), error: () => { } });
+    }
   }
 
   addNote() {

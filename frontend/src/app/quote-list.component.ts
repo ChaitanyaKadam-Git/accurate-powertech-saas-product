@@ -7,9 +7,8 @@ import { AuthService } from './auth';
 import { IconComponent } from './icon.component';
 
 @Component({
-  standalone: true,
-  imports: [RouterLink, DecimalPipe, DatePipe, FormsModule, IconComponent],
-  template: `
+    imports: [RouterLink, DecimalPipe, DatePipe, FormsModule, IconComponent],
+    template: `
     <div class="page-h">
       <div><h1>Statements</h1><p class="muted">Create, duplicate and download quotations.</p></div>
       @if (auth.can('QUOTATIONS', 'CREATE')) { <a class="btn" routerLink="/quote/new"><app-icon name="plus" [size]="18" /> New statement</a> }
@@ -51,7 +50,7 @@ import { IconComponent } from './icon.component';
         </div>
       }
     </div>
-  `,
+  `
 })
 export class QuoteListComponent implements OnInit {
   api = inject(Api);

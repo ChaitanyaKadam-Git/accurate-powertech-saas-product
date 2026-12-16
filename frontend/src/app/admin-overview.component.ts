@@ -5,9 +5,8 @@ import { Api, Overview } from './api';
 import { IconComponent } from './icon.component';
 
 @Component({
-  standalone: true,
-  imports: [RouterLink, DatePipe, IconComponent],
-  template: `
+    imports: [RouterLink, DatePipe, IconComponent],
+    template: `
     <div class="page-h"><div><h1>Administration</h1><p class="muted">Users, rights and activity at a glance.</p></div></div>
 
     @if (o) {
@@ -41,7 +40,7 @@ import { IconComponent } from './icon.component';
         <a class="btn" routerLink="/admin/activity"><app-icon name="activity" [size]="18" /> Activity log</a>
       </div>
     }
-  `,
+  `
 })
 export class AdminOverviewComponent implements OnInit {
   private api = inject(Api);

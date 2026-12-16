@@ -12,4 +12,8 @@ public interface QuotationRepo extends JpaRepository<Quotation, Long> {
     List<Quotation> findByOwnerIdAndEnquiryIdOrderByIdDesc(Long ownerId, Long enquiryId);
     @Query("select q.refNo from Quotation q where q.ownerId = :ownerId and q.refNo like :pattern")
     List<String> findRefNos(Long ownerId, String pattern);
+
+    /** Ids of the company's documents that carry exactly this number. */
+    @Query("select q.id from Quotation q where q.ownerId = :ownerId and q.refNo = :refNo")
+    List<Long> findIdsByRefNo(Long ownerId, String refNo);
 }

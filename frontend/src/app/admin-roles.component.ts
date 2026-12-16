@@ -5,9 +5,8 @@ import { IconComponent } from './icon.component';
 import { RightsMatrixComponent } from './rights-matrix.component';
 
 @Component({
-  standalone: true,
-  imports: [FormsModule, IconComponent, RightsMatrixComponent],
-  template: `
+    imports: [FormsModule, IconComponent, RightsMatrixComponent],
+    template: `
     <div class="page-h">
       <div><h1>Roles &amp; rights</h1><p class="muted">Ready-made sets of rights for each kind of user.</p></div>
       <button (click)="open()"><app-icon name="plus" [size]="18" /> New role</button>
@@ -55,7 +54,7 @@ import { RightsMatrixComponent } from './rights-matrix.component';
         </div>
       </div></div>
     }
-  `,
+  `
 })
 export class AdminRolesComponent implements OnInit {
   private api = inject(Api);

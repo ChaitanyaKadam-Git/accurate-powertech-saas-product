@@ -38,10 +38,12 @@ public class StorageService {
     private boolean isS3() { return "s3".equals(mode); }
 
     /** Validates it is a real image, shrinks to max 800px wide and re-encodes as JPEG (keeps the PDF small with 60+ photos). */
-    public String save(Long uid, MultipartFile f) throws IOException {
-        BufferedImage src = ImageIO.read(f.getInputStream());
-        if (src == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "File is not a valid image");
-        int w = Math.min(800, src.getWidth());
+    public String save(Long uid, MultipartFile f) throws IOException { return save(uid, f, 800); }
+
+    /** Same, with another width limit: site photos keep 1600px so details stay readable when opened full size. */
+    public String save(Long uid, MultipartFile f, int maxWidth) throws IOException {
+        BufferedImage src = decode(f);
+        int w = Math.min(maxWidth, src.getWidth());
         int h = Math.max(1, src.getHeight() * w / src.getWidth());
         BufferedImage rgb = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = rgb.createGraphics();
@@ -65,9 +67,42 @@ public class StorageService {
         return key;
     }
 
+    /** Largest picture that is decoded: 40 megapixels (about 160 MB of memory while it is being shrunk). */
+    static final long MAX_PIXELS = 40_000_000L;
+
+    /**
+     * Reads the size from the file header first: a small file can claim enormous dimensions, and decoding it would take
+     * all the memory of the server.
+     */
+    private static BufferedImage decode(MultipartFile f) throws IOException {
+        ResponseStatusException invalid = new ResponseStatusException(HttpStatus.BAD_REQUEST, "File is not a valid image");
+        try (javax.imageio.stream.ImageInputStream in = ImageIO.createImageInputStream(new java.io.ByteArrayInputStream(f.getBytes()))) {
+            java.util.Iterator<javax.imageio.ImageReader> readers = ImageIO.getImageReaders(in);
+            if (!readers.hasNext()) throw invalid;
+            javax.imageio.ImageReader reader = readers.next();
+            try {
+                reader.setInput(in, true, true);
+                long w = reader.getWidth(0), h = reader.getHeight(0);
+                if (w <= 0 || h <= 0) throw invalid;
+                if (w * h > MAX_PIXELS)
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The picture is too large (" + w + " x " + h + "). Use one below 40 megapixels.");
+                BufferedImage img = reader.read(0);
+                if (img == null) throw invalid;
+                return img;
+            } finally { reader.dispose(); }
+        } catch (ResponseStatusException e) { throw e;
+        } catch (IOException | RuntimeException e) { throw invalid; }
+    }
+
     public byte[] load(String key) throws IOException {
         if (isS3()) return s3.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(key).build()).asByteArray();
         return Files.readAllBytes(path(key));
+    }
+
+    /** Removes a stored photo. A file that is already gone is not an error. */
+    public void delete(String key) throws IOException {
+        if (isS3()) s3.deleteObject(b -> b.bucket(bucket).key(key));
+        else Files.deleteIfExists(path(key));
     }
 
     /** Exactly the shape save() writes: "<tenant id>/<uuid>.jpg". Anything else (for example "1/../2/x.jpg") is rejected. */

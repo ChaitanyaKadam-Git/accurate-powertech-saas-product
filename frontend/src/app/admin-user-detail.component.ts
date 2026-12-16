@@ -5,9 +5,8 @@ import { Api, AuditRow, ModuleInfo, SessionRow, UserDetail } from './api';
 import { RightsMatrixComponent } from './rights-matrix.component';
 
 @Component({
-  standalone: true,
-  imports: [RouterLink, DatePipe, RightsMatrixComponent],
-  template: `
+    imports: [RouterLink, DatePipe, RightsMatrixComponent],
+    template: `
     <p><a routerLink="/admin/users">&larr; All users</a></p>
     @if (d) {
       <div class="page-h">
@@ -77,7 +76,7 @@ import { RightsMatrixComponent } from './rights-matrix.component';
         @if (!actions.length) { <p class="muted">No recorded actions yet.</p> }
       </div>
     }
-  `,
+  `
 })
 export class AdminUserDetailComponent implements OnInit {
   private api = inject(Api);

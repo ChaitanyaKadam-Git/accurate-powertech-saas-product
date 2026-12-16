@@ -8,9 +8,8 @@ import { IconComponent } from './icon.component';
 
 /** First sign-in (or after an admin reset): the temporary password must be replaced by one the person chooses. */
 @Component({
-  standalone: true,
-  imports: [FormsModule, IconComponent],
-  template: `
+    imports: [FormsModule, IconComponent],
+    template: `
     <div class="auth-panel" style="min-height:100vh">
       <div class="auth-card">
         <h2>Set your password</h2>
@@ -29,7 +28,7 @@ import { IconComponent } from './icon.component';
         <button class="link" (click)="auth.logout()">Sign out</button>
       </div>
     </div>
-  `,
+  `
 })
 export class SetPasswordComponent {
   private api = inject(Api);

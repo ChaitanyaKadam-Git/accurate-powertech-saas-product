@@ -7,9 +7,8 @@ import { BrandService } from './brand';
 import { IconComponent } from './icon.component';
 
 @Component({
-  standalone: true,
-  imports: [RouterLink, DecimalPipe, DatePipe, IconComponent],
-  template: `
+    imports: [RouterLink, DecimalPipe, DatePipe, IconComponent],
+    template: `
     <div class="hero card">
       <div>
         <h1>{{ greeting }}, {{ (auth.userName() || brand.name()).split(' ')[0] }}</h1>
@@ -68,7 +67,7 @@ import { IconComponent } from './icon.component';
       }
     </div>
     }
-  `,
+  `
 })
 export class DashboardComponent implements OnInit {
   api = inject(Api);

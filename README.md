@@ -15,22 +15,22 @@ The login page now has **Employee login** and **Admin login** tabs.
 - **Grant / revoke per person**: open a user, tick or untick rights. The grid shows what differs from the role.
 - **Activity log**: sign-in/sign-out history with date, time and IP; audit trail of create/edit/delete/download/send with filters
   (user, module, action, date range, text) and CSV export.
+- **New company accounts** from the sign-in page are off by default (`REGISTRATION_ENABLED=true` turns them on); the first
+  Admin of an installation comes from `SEED_ADMIN_*`.
+- **Sign-in protection**: 10 wrong passwords for one email, or 30 from one IP address, block further attempts for 15 minutes.
+- **Document numbers** (QTN/PI/INV/ENQ) are unique per company: allocated under a lock and enforced by a unique index.
 - Every API call is checked on the server (`@Requires(module, right)` / `@AdminOnly`); the menus and buttons only mirror that.
 - Behind a proxy set `PROXY_HOPS` (default 1 = one nginx or ALB in front; 2 = ALB then nginx) so the IP in the log cannot be forged.
 - Upgrade note: tokens issued before this version stop working, so everyone signs in once more.
 
 ## 1. Run locally (no Docker)
 Backend (needs Java 17, Maven, Postgres with db/user `quotes`):
-    cd backend && mvn spring-boot:run
+    cd backend && JWT_SECRET=$(openssl rand -hex 48) mvn spring-boot:run
+`JWT_SECRET` is required (at least 32 characters); the backend refuses to start without it or with a placeholder.
 
-Frontend (Angular 17+; the project was not scaffolded with angular.json, so create it once):
-    npm i -g @angular/cli
-    ng new quote-ui --routing --style=css --ssr=false     # run in a temp folder
-    # copy the generated files into ./frontend (package.json, angular.json, tsconfig*, src/index.html, src/main.ts)
-    # then overwrite src/app/* and src/styles.css with the files from this repo
-    # make sure main.ts bootstraps AppComponent from './app/app.component' with appConfig
-    cd frontend && npm install && ng serve --proxy-config proxy.conf.json
-Open http://localhost:4200 and create an account.
+Frontend (Node 20+):
+    cd frontend && npm ci && npx ng serve --proxy-config proxy.conf.json
+Open http://localhost:4200 and sign in with the `SEED_ADMIN_*` account (or set `REGISTRATION_ENABLED=true` to create one).
 
 ## 2. Run everything with Docker
     cp .env.example .env     # set DB_PASS and JWT_SECRET
@@ -60,4 +60,4 @@ Server layout and one-time setup: [deploy/README.md](deploy/README.md).
 
 ## Before real client data
 - Move the JWT from localStorage to an httpOnly cookie, or keep it short-lived with refresh tokens.
-- Add rate limiting on /api/auth/*, and automated tests (a QA background will help here).
+- More automated tests (a QA background will help here).

@@ -14,6 +14,7 @@ public class AccountController {
     private final UserRepo users;
     private final PasswordEncoder encoder;
     private final AuditService audit;
+    private final SessionRepo sessions;
 
     record EmailChange(String newEmail, String currentPassword) {}
     record PasswordChange(String currentPassword, String newPassword) {}
@@ -45,6 +46,7 @@ public class AccountController {
         u.setPassword(encoder.encode(r.newPassword()));
         u.setMustChangePassword(false);
         users.save(u);
+        sessions.closeOthers(u.getId(), me.sessionId(), java.time.Instant.now(), "PASSWORD_CHANGED");   // other devices sign in again
         audit.log(me, AppModule.USERS, "PASSWORD_CHANGE", "User", u.getId(), "Changed own password");
     }
 
