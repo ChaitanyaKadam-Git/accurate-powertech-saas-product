@@ -95,6 +95,24 @@ export interface Part {
 }
 export interface PartImportRow { row: number; name: string; make: string | null; category: string | null; uom: string | null; unitPrice: number; line: string; status: 'NEW' | 'UPDATE' | 'ERROR'; errors: string[]; }
 export interface PartImportReport { committed: boolean; update: boolean; total: number; newCount: number; updateCount: number; invalid: number; created: number; updated: number; rows: PartImportRow[]; }
+/** Masters > Genset fleet: one row per physical genset the company owns. status and hourMeter are written by the server. */
+export interface Genset {
+  id?: number; code: string; serialNo: string | null; make: string | null; model: string | null; kva: number | null; phase: string;
+  tankLitres: number | null; yearOfManufacture: number | null; hourMeter?: number | null; status?: string; statusLabel?: string;
+  location: string | null; productId?: number | null; notes: string | null; active: boolean; createdAt?: string; updatedAt?: string;
+}
+export interface GensetContractRef { id: number; refNo: string; status: string; statusLabel: string; customerName: string; startDate: string | null; expectedEndDate: string | null; }
+export interface GensetDetail { genset: Genset; currentContract: GensetContractRef | null; pastContracts: GensetContractRef[]; }
+export interface GensetImportRow { row: number; code: string | null; kva: number | null; status: 'NEW' | 'UPDATE' | 'INVALID'; reason: string | null; }
+export interface GensetImportReport { committed: boolean; total: number; newCount: number; updateCount: number; invalid: number; created: number; updated: number; rows: GensetImportRow[]; }
+/** Genset statuses. "manual" ones can be set by hand; Reserved and On rent are set only by a rental contract. */
+export const GENSET_STATUSES = [
+  { key: 'AVAILABLE', label: 'Available', manual: true, tone: 'green' },
+  { key: 'RESERVED', label: 'Reserved', manual: false, tone: 'violet' },
+  { key: 'ON_RENT', label: 'On rent', manual: false, tone: 'blue' },
+  { key: 'IN_SERVICE', label: 'In service', manual: true, tone: 'amber' },
+  { key: 'BREAKDOWN', label: 'Breakdown', manual: true, tone: 'red' },
+];
 /** A product's part: the master part (read-only values) and the quantity. */
 export interface ProductPart {
   id?: number; partId: number | null; qty: number;
@@ -205,6 +223,19 @@ export class Api {
     return this.http.post<PartImportReport>('/api/parts/import', fd, { params: { commit, update } });
   }
   deletePart(id: number) { return this.http.delete(`/api/parts/${id}`); }
+
+  gensets(params: Record<string, string> = {}) { return this.http.get<Genset[]>('/api/gensets', { params }); }
+  gensetCounts() { return this.http.get<Record<string, number>>('/api/gensets/counts'); }
+  genset(id: number) { return this.http.get<GensetDetail>(`/api/gensets/${id}`); }
+  saveGenset(g: Genset) { return g.id ? this.http.put<Genset>(`/api/gensets/${g.id}`, g) : this.http.post<Genset>('/api/gensets', g); }
+  setGensetStatus(id: number, status: string) { return this.http.post<Genset>(`/api/gensets/${id}/status`, { status }); }
+  deleteGenset(id: number) { return this.http.delete(`/api/gensets/${id}`); }
+  gensetImportTemplate(format: string) { this.saveBlob('/api/gensets/import/template', `genset-fleet-template.${format}`, { format }); }
+  importGensets(file: File, commit: boolean) {
+    const fd = new FormData();
+    fd.append('file', file);
+    return this.http.post<GensetImportReport>('/api/gensets/import', fd, { params: { commit } });
+  }
   products(line?: string) { return this.http.get<Product[]>('/api/products', { params: line ? { line } : {} }); }
   saveProduct(p: Product) { return p.id ? this.http.put<Product>(`/api/products/${p.id}`, p) : this.http.post<Product>('/api/products', p); }
   cloneProduct(id: number) { return this.http.post<Product>(`/api/products/${id}/clone`, {}); }

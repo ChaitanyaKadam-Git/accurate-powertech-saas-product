@@ -32,6 +32,8 @@ const PATHS: Record<string, string> = {
   funnel: 'M3 4h18l-7 8v6l-4 2v-8z',
   layout: 'M3 3h18v18H3z M3 9h18 M9 21V9',
   box: 'M21 8l-9-5-9 5v8l9 5 9-5z M3 8l9 5 9-5 M12 13v8',
+  zap: 'M13 2L3 14h9l-1 8 10-12h-9z',
+  truck: 'M1 5h13v11H1z M14 9h4l4 4v3h-8z M5.5 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4z M18.5 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
   unlock: 'M5 11h14a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z M8 11V7a4 4 0 0 1 7.5-2',
 };
 
