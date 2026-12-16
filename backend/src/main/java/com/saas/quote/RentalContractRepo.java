@@ -14,6 +14,10 @@ public interface RentalContractRepo extends JpaRepository<RentalContract, Long> 
     boolean existsByTenantIdAndCustomerId(Long tenantId, Long customerId);
     boolean existsByTenantIdAndGensetId(Long tenantId, Long gensetId);
 
+    /** The contract with its row locked until the transaction ends. */
+    @Query(value = "select * from rental_contract where id = :id and tenant_id = :tenantId for update", nativeQuery = true)
+    Optional<RentalContract> lock(Long id, Long tenantId);
+
     @Query("select c.refNo from RentalContract c where c.tenantId = :tenantId and c.refNo like :pattern")
     List<String> findRefNos(Long tenantId, String pattern);
 }

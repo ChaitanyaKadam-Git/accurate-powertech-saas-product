@@ -988,6 +988,130 @@ check("cancelled contract with nothing held can be deleted", call("DELETE", f"/r
 s, a = call("GET", "/admin/activity/audit", ADMIN, params={"module": "RENTALS", "action": "DEPOSIT", "size": 50})
 check("deposit entries are in the activity log", s == 200 and a["total"] >= 6 and any("deleted" in (x["detail"] or "") for x in a["items"]), a.get("total") if s == 200 else s)
 
+print("\n== Dispatch and return")
+ho = lambda token, cid, kind, body: call("PUT", f"/rentals/{cid}/handovers/{kind}", token, body)
+hphoto = lambda token, cid, kind, cap="": call("POST", f"/rentals/{cid}/handovers/{kind}/photos", token, params={"caption": cap}, files={"file": ("p.png", png((90, 120, 60)), "image/png")})
+hdone = lambda token, cid, kind, body=None: call("POST", f"/rentals/{cid}/handovers/{kind}/complete", token, body or {})
+rget = lambda cid: call("GET", f"/rentals/{cid}", ADMIN)[1]
+gget = lambda code: call("GET", f"/gensets/{gid[code]}", ADMIN)[1]["genset"]
+s, items = call("GET", "/rentals/checklist", ADMIN)
+check("checklist has the 12 agreed items", s == 200 and len(items) == 12 and items[0] == "Canopy and body" and items[-1] == "Emergency stop", items)
+now_s = _dt.datetime.now().replace(microsecond=0).isoformat()
+hbody = {"at": now_s, "hourMeter": 1600, "fuelPercent": 80, "checklist": [{"item": i, "ok": True, "remark": ""} for i in items],
+         "receivedBy": "Mr. Kale", "receivedPhone": "9822334455", "vehicleNo": "MH12 AB 1234", "challanNo": "DC-101", "notes": "Delivered with 20 m cable"}
+check("dispatch on a draft contract refused (409)", ho(ADMIN, q1c["contract"]["id"], "dispatch", hbody)[0] == 409)
+check("return before dispatch refused (409)", ho(ADMIN, R1, "return", hbody)[0] == 409)
+check("unknown handover kind refused", ho(ADMIN, R1, "loan", hbody)[0] in (400, 404))
+check("VIEW right alone cannot record a dispatch (403)", ho(AMIT, R1, "dispatch", hbody)[0] == 403)
+check("another company cannot record our dispatch (404)", ho(OTHER_T, R1, "dispatch", hbody)[0] == 404)
+check("negative hour meter refused naming the field", (lambda r: r[0] == 400 and "Hour meter" in r[1].get("message", ""))(ho(ADMIN, R1, "dispatch", {**hbody, "hourMeter": -1})))
+check("hour meter with two decimals refused", (lambda r: r[0] == 400 and "Hour meter" in r[1].get("message", ""))(ho(ADMIN, R1, "dispatch", {**hbody, "hourMeter": 10.25})))
+check("fuel above 100 refused naming the field", (lambda r: r[0] == 400 and "Fuel" in r[1].get("message", ""))(ho(ADMIN, R1, "dispatch", {**hbody, "fuelPercent": 101})))
+check("fuel below 0 refused", ho(ADMIN, R1, "dispatch", {**hbody, "fuelPercent": -1})[0] == 400)
+check("checklist item not on the list refused", ho(ADMIN, R1, "dispatch", {**hbody, "checklist": [{"item": "Paint colour", "ok": True}]})[0] == 400)
+s, d = ho(ADMIN, R1, "dispatch", {**hbody, "checklist": [{"item": i, "ok": i != "Battery", "remark": "Terminal loose" if i == "Battery" else ""} for i in items]})
+check("dispatch saved as a draft: nothing moves yet", s == 200 and d["dispatch"]["completed"] is False and d["contract"]["status"] == "CONFIRMED" and gstat("DG-010") == "RESERVED"
+      and float(d["dispatch"]["hourMeter"]) == 1600 and d["dispatch"]["fuelPercent"] == 80 and len(d["dispatch"]["checklist"]) == 12
+      and next(x for x in d["dispatch"]["checklist"] if x["item"] == "Battery") == {"item": "Battery", "ok": False, "remark": "Terminal loose"}, (s, d))
+check("complete without a photo refused (409)", (lambda r: r[0] == 409 and "photo" in r[1].get("message", "").lower())(hdone(ADMIN, R1, "dispatch")))
+s, d = hphoto(ADMIN, R1, "dispatch", "Hour meter at dispatch")
+check("photo with caption added to the draft", s == 200 and len(d["dispatch"]["photos"]) == 1 and d["dispatch"]["photos"][0]["caption"] == "Hour meter at dispatch"
+      and call("GET", "/files", ADMIN, params={"key": d["dispatch"]["photos"][0]["imageKey"]}, raw=True)[0] == 200, (s, d))
+check("handover photo must be a picture", call("POST", f"/rentals/{R1}/handovers/dispatch/photos", ADMIN, files={"file": ("n.txt", b"not a picture", "text/plain")})[0] == 400)
+check("complete without the signed date refused (409)", (lambda r: r[0] == 409 and "signed" in r[1].get("message", "").lower())(hdone(ADMIN, R1, "dispatch")))
+call("PUT", f"/rentals/{R1}", ADMIN, {**rbase, "rentAmount": 90000, "signedOn": iso(td), "depositRequired": 200000})
+check("complete with the deposit short refused (409)", (lambda r: r[0] == 409 and "deposit" in r[1].get("message", "").lower())(hdone(ADMIN, R1, "dispatch")))
+check("non-admin cannot override (409)", hdone(PRIYA, R1, "dispatch", {"overrideReason": "Customer will pay tomorrow"})[0] == 409)
+check("admin override needs a reason (409)", hdone(ADMIN, R1, "dispatch", {"overrideReason": "  "})[0] == 409)
+check("refused attempts moved nothing", rget(R1)["contract"]["status"] == "CONFIRMED" and gstat("DG-010") == "RESERVED")
+s, d = hdone(ADMIN, R1, "dispatch", {"overrideReason": "Old customer, balance deposit promised by Friday"})
+g10 = gget("DG-010")
+check("admin override completes the dispatch", s == 200 and d["contract"]["status"] == "ON_RENT" and d["dispatch"]["completed"] is True and d["actions"] == ["RETURN"]
+      and d["contract"]["overrideReason"].startswith("Old customer") and d["contract"]["overrideBy"] == "Rahul Admin", (s, d))
+check("genset is on rent at the site with the dispatch meter", g10["status"] == "ON_RENT" and g10["location"] == "Metro Hospital, Kothrud, Pune" and float(g10["hourMeter"]) == 1600, g10)
+check("completing twice refused (409)", hdone(ADMIN, R1, "dispatch")[0] == 409)
+check("completed dispatch cannot be discarded (409)", call("DELETE", f"/rentals/{R1}/handovers/dispatch", ADMIN)[0] == 409)
+check("terms are locked after dispatch, end date and notes still editable", (lambda r: r[0] == 200 and float(r[1]["contract"]["rentAmount"]) == 90000 and r[1]["contract"]["notes"] == "Extended by a month")(
+      call("PUT", f"/rentals/{R1}", ADMIN, {**rbase, "rentAmount": 1, "notes": "Extended by a month", "expectedEndDate": iso(td + _dt.timedelta(days=120))})))
+check("contract on rent cannot be cancelled (409)", call("POST", f"/rentals/{R1}/cancel", ADMIN)[0] == 409)
+# the ordinary path, by a user with RENTALS:EDIT
+Q1C = q1c["contract"]["id"]
+call("PUT", f"/rentals/{Q1C}", PRIYA, {**rbase, "gensetId": gid["DG-011"], "signedOn": iso(td), "depositRequired": 170000})
+call("POST", f"/rentals/{Q1C}/confirm", PRIYA)
+dep(PRIYA, Q1C, {"type": "RECEIVED", "amount": 170000, "mode": "Cheque", "reference": "000123"})
+ho(PRIYA, Q1C, "dispatch", {**hbody, "hourMeter": 3210.5})
+hphoto(PRIYA, Q1C, "dispatch")
+s, d = hdone(PRIYA, Q1C, "dispatch")
+check("signed and deposit paid: dispatch completes without override", s == 200 and d["contract"]["status"] == "ON_RENT" and d["contract"]["overrideReason"] is None
+      and d["dispatch"]["userName"] == "Priya Kulkarni" and gstat("DG-011") == "ON_RENT", (s, d.get("contract") if s == 200 else d))
+check("another user cannot correct a completed dispatch (403)", ho(PRIYA, R1, "dispatch", {**hbody, "hourMeter": 1601})[0] == 403)
+s, d = ho(PRIYA, Q1C, "dispatch", {**hbody, "hourMeter": 3215})
+check("the author corrects a completed dispatch; the genset meter follows", s == 200 and float(d["dispatch"]["hourMeter"]) == 3215 and d["dispatch"]["completed"] is True
+      and float(gget("DG-011")["hourMeter"]) == 3215, (s, d.get("dispatch") if s == 200 else d))
+check("a correction cannot blank the meter", ho(PRIYA, Q1C, "dispatch", {**hbody, "hourMeter": None})[0] == 400)
+# return
+s, d = ho(ADMIN, R1, "return", {**hbody, "hourMeter": 1500, "fuelPercent": 40, "receivedBy": "Yard: Suresh", "notes": "Canopy dent on left door"})
+check("return saved as a draft", s == 200 and d["returned"]["completed"] is False and d["contract"]["status"] == "ON_RENT")
+hphoto(ADMIN, R1, "return", "Left door dent")
+check("return with a meter below the dispatch meter refused naming the field", (lambda r: r[0] == 400 and "Hour meter" in r[1].get("message", ""))(hdone(ADMIN, R1, "return")))
+check("return draft: fuel 101 refused", ho(ADMIN, R1, "return", {**hbody, "hourMeter": 1840.5, "fuelPercent": 101})[0] == 400)
+ho(ADMIN, R1, "return", {**hbody, "hourMeter": 1840.5, "fuelPercent": 35, "receivedBy": "Yard: Suresh", "notes": "Canopy dent on left door"})
+s, d = hdone(ADMIN, R1, "return")
+g10 = gget("DG-010")
+check("return completes: contract returned, genset to the yard for checking", s == 200 and d["contract"]["status"] == "RETURNED" and d["actions"] == ["CLOSE"]
+      and g10["status"] == "IN_SERVICE" and g10["location"] is None and float(g10["hourMeter"]) == 1840.5, (s, g10))
+check("a dispatch correction cannot go above the return meter", (lambda r: r[0] == 400 and "Hour meter" in r[1].get("message", ""))(ho(ADMIN, R1, "dispatch", {**hbody, "hourMeter": 2000})))
+s, pdfb = call("GET", f"/rentals/{R1}/handovers/dispatch/sheet", AMIT, raw=True)
+check("dispatch sheet prints for anyone who may view rentals", s == 200 and pdfb[:4] == b"%PDF")
+check("return sheet prints", call("GET", f"/rentals/{R1}/handovers/return/sheet", ADMIN, raw=True)[1][:4] == b"%PDF")
+check("sheet of a handover that does not exist (404)", call("GET", f"/rentals/{Q1C}/handovers/return/sheet", ADMIN, raw=True)[0] == 404)
+for _ in range(29): hphoto(ADMIN, R1, "return")
+check("a handover takes at most 30 photos", len(rget(R1)["returned"]["photos"]) == 30 and hphoto(ADMIN, R1, "return")[0] == 400)
+ph = rget(R1)["returned"]["photos"]
+check("photo removed from a handover", call("DELETE", f"/rentals/{R1}/handovers/return/photos/{ph[-1]['id']}", ADMIN)[0] == 200 and len(rget(R1)["returned"]["photos"]) == 29)
+dph = rget(R1)["dispatch"]["photos"]
+check("the last photo of a completed handover cannot be removed (409)", call("DELETE", f"/rentals/{R1}/handovers/dispatch/photos/{dph[0]['id']}", ADMIN)[0] == 409)
+check("close while deposit is held refused (409)", (lambda r: r[0] == 409 and "deposit" in r[1].get("message", "").lower())(call("POST", f"/rentals/{R1}/close", ADMIN)))
+dep(ADMIN, R1, {"type": "ADJUSTED", "amount": 20000, "note": "Left door dent"}); dep(ADMIN, R1, {"type": "REFUNDED", "amount": 80000})
+s, d = call("POST", f"/rentals/{R1}/close", ADMIN)
+check("contract closes once the deposit is settled", s == 200 and d["contract"]["status"] == "CLOSED" and d["actions"] == [])
+check("closed contract: no deposit entry, no edit, no correction (409)", dep(ADMIN, R1, {"type": "RECEIVED", "amount": 1})[0] == 409
+      and call("PUT", f"/rentals/{R1}", ADMIN, rbase)[0] == 409 and ho(ADMIN, R1, "return", {**hbody, "hourMeter": 1900})[0] == 409)
+check("returned genset goes back to available by hand", call("POST", f"/gensets/{gid['DG-010']}/status", ADMIN, {"status": "AVAILABLE"})[0] == 200)
+s, gd = call("GET", f"/gensets/{gid['DG-010']}", ADMIN)
+check("genset history lists the finished contract", gd["currentContract"] is None and [x["refNo"] for x in gd["pastContracts"]] == [f"RNT/{td.year}/1"], gd)
+# a draft can be thrown away
+dc = rent(ADMIN, {**rbase, "gensetId": gid["DG-010"], "depositRequired": 0})[1]["contract"]["id"]
+call("POST", f"/rentals/{dc}/confirm", ADMIN)
+ho(ADMIN, dc, "dispatch", hbody); hphoto(ADMIN, dc, "dispatch")
+s, _ = call("DELETE", f"/rentals/{dc}/handovers/dispatch", ADMIN)
+check("a draft dispatch is discarded and nothing moved", s == 200 and rget(dc)["dispatch"] is None and rget(dc)["contract"]["status"] == "CONFIRMED" and gstat("DG-010") == "RESERVED")
+ho(ADMIN, dc, "dispatch", hbody)
+check("cancelling a contract with a draft dispatch releases the genset", call("POST", f"/rentals/{dc}/cancel", ADMIN)[0] == 200 and gstat("DG-010") == "AVAILABLE"
+      and call("DELETE", f"/rentals/{dc}", ADMIN)[0] == 200)
+# rentals already running at go-live
+obody = {**rbase, "gensetId": gid["DG-012"], "startDate": iso(td - _dt.timedelta(days=60)), "openingHourMeter": 5200, "depositRequired": 30000}
+check("opening entry is for administrators (403)", call("POST", "/rentals/opening", PRIYA, obody)[0] == 403)
+check("opening entry needs the opening meter", call("POST", "/rentals/opening", ADMIN, {**obody, "openingHourMeter": None})[0] == 400)
+check("opening entry cannot start in the future", call("POST", "/rentals/opening", ADMIN, {**obody, "startDate": iso(td + _dt.timedelta(days=3))})[0] == 400)
+check("opening entry needs a start date and a genset", call("POST", "/rentals/opening", ADMIN, {**obody, "startDate": None})[0] == 400
+      and call("POST", "/rentals/opening", ADMIN, {**obody, "gensetId": None})[0] == 400)
+check("opening entry on a genset already on rent refused (409)", call("POST", "/rentals/opening", ADMIN, {**obody, "gensetId": gid["DG-011"]})[0] == 409)
+s, o = call("POST", "/rentals/opening", ADMIN, obody)
+g12 = gget("DG-012")
+check("opening entry: on rent from a past date, no photo, no deposit gate", s == 200 and o["contract"]["status"] == "ON_RENT" and o["contract"]["openingEntry"] is True
+      and o["contract"]["startDate"] == iso(td - _dt.timedelta(days=60)) and o["dispatch"]["completed"] is True and o["dispatch"]["openingEntry"] is True
+      and o["dispatch"]["photos"] == [] and float(o["dispatch"]["hourMeter"]) == 5200 and g12["status"] == "ON_RENT" and float(g12["hourMeter"]) == 5200
+      and o["actions"] == ["RETURN"], (s, o))
+s, d = dep(ADMIN, o["contract"]["id"], {"type": "RECEIVED", "amount": 30000, "date": iso(td - _dt.timedelta(days=60))})
+check("deposit already held is entered with its real date", s == 200 and d["deposits"][0]["entryDate"] == iso(td - _dt.timedelta(days=60)))
+s, cnt = call("GET", "/gensets/counts", ADMIN)
+check("fleet counts follow the contracts", s == 200 and cnt["ON_RENT"] == 2 and cnt["RESERVED"] == 0, cnt)
+s, a = call("GET", "/admin/activity/audit", ADMIN, params={"module": "RENTALS", "size": 300})
+acts = {x["action"] for x in a["items"]} if s == 200 else set()
+check("dispatch, return, correction, override, opening and close are in the activity log", {"DISPATCH", "RETURN", "CORRECT", "OVERRIDE", "OPENING", "CLOSE"} <= acts
+      and any(x["action"] == "CORRECT" and "3210.5" in (x["detail"] or "") and "3215" in (x["detail"] or "") for x in a["items"]), acts)
+
 # ---------------------------------------------------------------- 12. other company is isolated
 print("\n== Tenant isolation")
 s, r = call("POST", "/auth/register", body={"email": "owner@othersolar.local", "password": "Other@2026x", "companyName": "Other Solar"})

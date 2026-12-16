@@ -18,6 +18,9 @@ public class RentalService {
     private final RentalContractRepo contracts;
     private final GensetRepo gensets;
     private final RentalDepositEntryRepo deposits;
+    private final RentalHandoverRepo handovers;
+    private final RentalHandoverPhotoRepo handoverPhotos;
+    private final StorageService storage;
     private final AuditService audit;
 
     public RentalContract find(Long id, AuthUser me) {
@@ -61,6 +64,7 @@ public class RentalService {
         if (!st.beforeDispatch()) throw conflict("A contract can be cancelled only before dispatch. This one is " + st.label.toLowerCase() + ".");
         if (st == RentalStatus.CONFIRMED && c.getGensetId() != null)
             gensets.lock(c.getGensetId(), me.tenantId()).ifPresent(g -> release(g, GensetStatus.AVAILABLE, null));
+        discardHandovers(c.getId(), true);          // a dispatch that was only drafted goes with the contract
         c.setStatus(RentalStatus.CANCELLED.name());
         c.setUpdatedAt(Instant.now());
         save(c);
@@ -72,6 +76,9 @@ public class RentalService {
     public RentalContract close(AuthUser me, Long contractId) {
         RentalContract c = find(contractId, me);
         if (c.statusValue() != RentalStatus.RETURNED) throw conflict("A contract can be closed only after the genset has been returned.");
+        BigDecimal held = depositHeld(c.getId());
+        if (held.signum() != 0) throw conflict("Rs. " + held.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
+                + " of deposit is still held. Adjust or refund it before closing the contract.");
         c.setStatus(RentalStatus.CLOSED.name());
         c.setUpdatedAt(Instant.now());
         save(c);
@@ -91,6 +98,19 @@ public class RentalService {
     public BigDecimal depositReceived(Long contractId) {
         return deposits.findByContractIdOrderByIdAsc(contractId).stream().filter(e -> RentalDepositEntry.RECEIVED.equals(e.getType()))
                 .map(RentalDepositEntry::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    /** Removes the dispatch / return records of a contract with their photos; draftsOnly keeps the completed ones. */
+    void discardHandovers(Long contractId, boolean draftsOnly) {
+        for (RentalHandover h : handovers.findByContractId(contractId)) {
+            if (draftsOnly && h.isCompleted()) continue;
+            for (RentalHandoverPhoto p : handoverPhotos.findByHandoverIdOrderByIdAsc(h.getId())) {
+                handoverPhotos.delete(p);
+                try { storage.delete(p.getImageKey()); } catch (java.io.IOException | RuntimeException ignored) { }
+            }
+            handovers.delete(h);
+        }
+        handovers.flush();
     }
 
     // ------------------------------------------------------------------ genset

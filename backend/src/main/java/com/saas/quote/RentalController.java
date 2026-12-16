@@ -34,19 +34,24 @@ public class RentalController {
     private final StorageService storage;
     private final AuditService audit;
     private final NumberingLock numbering;
+    private final RentalHandoverService handovers;
 
     record Save(Long customerId, Long enquiryId, Long quotationId, Long gensetId, String siteAddress, String siteContact, String sitePhone,
                 LocalDate startDate, LocalDate expectedEndDate, String rentBasis, BigDecimal rentAmount, BigDecimal hoursIncluded,
                 BigDecimal extraHourRate, String fuelBy, BigDecimal depositRequired, BigDecimal transportCharge, BigDecimal operatorCharge,
                 LocalDate signedOn, String notes) {}
     record Swap(Long gensetId) {}
+    record Opening(Long customerId, Long enquiryId, Long gensetId, String siteAddress, String siteContact, String sitePhone, LocalDate startDate,
+                   LocalDate expectedEndDate, String rentBasis, BigDecimal rentAmount, BigDecimal hoursIncluded, BigDecimal extraHourRate,
+                   String fuelBy, BigDecimal depositRequired, BigDecimal transportCharge, BigDecimal operatorCharge, LocalDate signedOn,
+                   String notes, BigDecimal openingHourMeter) {}
     record DepositSave(String type, BigDecimal amount, LocalDate date, String mode, String reference, String note) {}
     record Row(Long id, String refNo, String status, String statusLabel, Long customerId, String customerName, Long gensetId, String gensetCode,
                BigDecimal kva, LocalDate startDate, LocalDate expectedEndDate, String rentBasis, BigDecimal rentAmount, BigDecimal depositRequired,
                BigDecimal depositHeld) {}
     record Ref(Long id, String refNo) {}
     record Detail(RentalContract contract, Customer customer, GensetUnit genset, String statusLabel, BigDecimal depositHeld,
-                  List<RentalDepositEntry> deposits, Object dispatch, Object returned, List<RentalContractPhoto> photos, Ref quotationRef,
+                  List<RentalDepositEntry> deposits, RentalHandoverService.View dispatch, RentalHandoverService.View returned, List<RentalContractPhoto> photos, Ref quotationRef,
                   Ref enquiryRef, List<String> actions) {}
 
     // ------------------------------------------------------------------ read
@@ -109,6 +114,24 @@ public class RentalController {
         return detail(saved, me);
     }
 
+    /**
+     * A rental that was already running when the company started using the software. Administrators only: it skips the
+     * photo, signature and deposit rules, because the genset left the yard before there was anything to record them in.
+     */
+    @PostMapping("/opening") @Requires(module = AppModule.RENTALS, right = Right.CREATE)
+    public Detail opening(@AuthenticationPrincipal AuthUser me, @RequestBody Opening in) {
+        if (!me.admin()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only an administrator can enter a rental that is already running");
+        if (in.gensetId() == null) throw bad("Choose the genset that is on rent");
+        if (in.startDate() == null) throw bad("Start date is required");
+        if (in.startDate().isAfter(LocalDate.now())) throw bad("Start date cannot be in the future for a rental that is already running");
+        if (in.openingHourMeter() == null) throw bad("Hour meter when the genset went out is required");
+        Detail d = create(me, new Save(in.customerId(), in.enquiryId(), null, in.gensetId(), in.siteAddress(), in.siteContact(), in.sitePhone(),
+                in.startDate(), in.expectedEndDate(), in.rentBasis(), in.rentAmount(), in.hoursIncluded(), in.extraHourRate(), in.fuelBy(),
+                in.depositRequired(), in.transportCharge(), in.operatorCharge(), in.signedOn(), in.notes()));
+        handovers.opening(me, d.contract(), in.openingHourMeter());
+        return detail(service.find(d.contract().getId(), me), me);
+    }
+
     /** Terms can change until dispatch; afterwards only the expected end date, the site contact and the notes. */
     @PutMapping("/{id}") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
     public Detail update(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody Save in) {
@@ -151,6 +174,7 @@ public class RentalController {
         if (service.depositHeld(c.getId()).signum() != 0) throw RentalService.conflict("Deposit is still held on this contract. Refund it first.");
         for (RentalContractPhoto p : photos.findByContractIdOrderByIdAsc(c.getId())) { photos.delete(p); removeFile(p.getImageKey()); }
         deposits.deleteAll(deposits.findByContractIdOrderByIdAsc(c.getId()));
+        service.discardHandovers(c.getId(), false);
         audit.log(me, AppModule.RENTALS, "DELETE", "RentalContract", c.getId(), c.getRefNo());
         repo.delete(c);
     }
@@ -229,7 +253,8 @@ public class RentalController {
         Ref qr = c.getQuotationId() == null ? null : quotations.findByIdAndOwnerId(c.getQuotationId(), me.tenantId()).map(x -> new Ref(x.getId(), x.getRefNo())).orElse(null);
         Ref er = c.getEnquiryId() == null ? null : enquiries.findByIdAndTenantId(c.getEnquiryId(), me.tenantId()).map(x -> new Ref(x.getId(), x.getRefNo())).orElse(null);
         return new Detail(c, cu, g, c.statusValue().label, service.depositHeld(c.getId()), deposits.findByContractIdOrderByIdAsc(c.getId()),
-                null, null, photos.findByContractIdOrderByIdAsc(c.getId()), qr, er, actions(c));
+                handovers.view(c.getId(), RentalHandover.DISPATCH), handovers.view(c.getId(), RentalHandover.RETURN),
+                photos.findByContractIdOrderByIdAsc(c.getId()), qr, er, actions(c));
     }
 
     /** What can be done to the contract in its current status (the screen shows exactly these buttons). */
