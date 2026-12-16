@@ -1,7 +1,12 @@
 package com.saas.quote;
 
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.multipart.MultipartFile;
+import java.io.IOException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
@@ -20,6 +25,7 @@ public class GensetController {
     private final GensetRepo repo;
     private final ProductRepo products;
     private final AuditService audit;
+    private final GensetImportService importer;
 
     record Save(String code, String serialNo, String make, String model, BigDecimal kva, String phase, BigDecimal tankLitres,
                 Integer yearOfManufacture, String location, Long productId, String notes, Boolean active) {}
@@ -93,6 +99,64 @@ public class GensetController {
         if (!g.statusValue().manual()) throw conflict(g.getCode() + " is held by a rental contract and cannot be deleted.");
         audit.log(me, AppModule.FLEET, "DELETE", "Genset", g.getId(), describe(g));
         repo.delete(g);
+    }
+
+    // ------------------------------------------------------------------ import from Excel / CSV
+    record ImportRow(int row, String code, BigDecimal kva, String status, String reason) {}
+    record ImportReport(boolean committed, int total, int newCount, int updateCount, int invalid, int created, int updated, List<ImportRow> rows) {}
+
+    @GetMapping("/import/template") @Requires(module = AppModule.FLEET, right = Right.CREATE)
+    public ResponseEntity<byte[]> template(@RequestParam(defaultValue = "xlsx") String format) throws IOException {
+        boolean csv = "csv".equalsIgnoreCase(format);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"genset-fleet-template." + (csv ? "csv" : "xlsx") + "\"")
+                .contentType(csv ? MediaType.parseMediaType("text/csv") : MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                .body(csv ? importer.templateCsv() : importer.templateXlsx());
+    }
+
+    /**
+     * commit=false: check only. commit=true: add the rows with a new code and update the rows whose code exists. A row with
+     * anything wrong is skipped and reported. Status is never changed by an import; the hour meter only when the row has one.
+     */
+    @PostMapping(value = "/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE) @Requires(module = AppModule.FLEET, right = Right.CREATE)
+    public ImportReport importFleet(@AuthenticationPrincipal AuthUser me, @RequestParam("file") MultipartFile file,
+                                    @RequestParam(defaultValue = "false") boolean commit) {
+        List<GensetImportService.Row> in = importer.read(file);
+        Set<String> codes = new HashSet<>(), serials = new HashSet<>();
+        List<ImportRow> out = new ArrayList<>();
+        int news = 0, updates = 0, created = 0, updated = 0;
+        for (GensetImportService.Row r : in) {
+            List<String> errs = new ArrayList<>(r.errors());
+            GensetUnit existing = null;
+            if (r.code() != null) {
+                if (!codes.add(r.code().toLowerCase())) errs.add("Same code appears earlier in the file");
+                else existing = repo.findByTenantIdAndCodeIgnoreCase(me.tenantId(), r.code()).orElse(null);
+            }
+            if (r.serialNo() != null) {
+                Long self = existing == null ? null : existing.getId();
+                if (!serials.add(r.serialNo().toLowerCase())) errs.add("Serial number appears earlier in the file");
+                else if (repo.findByTenantIdAndSerialNoIgnoreCase(me.tenantId(), r.serialNo()).filter(o -> !o.getId().equals(self)).isPresent())
+                    errs.add("Serial number is already on another genset");
+            }
+            String status = !errs.isEmpty() ? "INVALID" : existing != null ? "UPDATE" : "NEW";
+            if (status.equals("NEW")) news++;
+            if (status.equals("UPDATE")) updates++;
+            if (commit && errs.isEmpty()) {
+                GensetUnit g = existing != null ? existing : new GensetUnit();
+                if (existing == null) { g.setTenantId(me.tenantId()); g.setCreatedBy(me.userId()); g.setCreatedAt(Instant.now()); }
+                g.setCode(r.code()); g.setSerialNo(r.serialNo()); g.setMake(r.make()); g.setModel(r.model()); g.setKva(r.kva()); g.setPhase(r.phase());
+                g.setTankLitres(r.tankLitres()); g.setYearOfManufacture(r.year()); g.setLocation(r.location()); g.setNotes(r.notes());
+                if (r.hourMeter() != null) g.setHourMeter(r.hourMeter());
+                g.setUpdatedAt(Instant.now());
+                repo.saveAndFlush(g);
+                if (existing == null) created++; else updated++;
+            }
+            out.add(new ImportRow(r.row(), r.code(), r.kva(), status, errs.isEmpty() ? null : String.join("; ", errs)));
+        }
+        int invalid = in.size() - news - updates;
+        if (commit) audit.log(me, AppModule.FLEET, "IMPORT", "Genset", null, file.getOriginalFilename() + ": " + created + " created, " + updated
+                + " updated, " + invalid + " skipped");
+        return new ImportReport(commit, in.size(), news, updates, invalid, created, updated, out);
     }
 
     // ------------------------------------------------------------------ helpers

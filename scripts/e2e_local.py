@@ -762,6 +762,46 @@ s, a = call("GET", "/admin/activity/audit", ADMIN, params={"size": 200})
 check("fleet changes are in the activity log", s == 200 and any(x["entityType"] == "Genset" and x["action"] == "CREATE" for x in a["items"])
       and any(x["entityType"] == "Genset" and x["action"] == "STATUS" for x in a["items"]))
 
+print("\n== Genset fleet import")
+s, gx = call("GET", "/gensets/import/template", ADMIN, params={"format": "xlsx"}, raw=True)
+check("fleet Excel template downloads", s == 200 and gx[:2] == b"PK")
+s, gc = call("GET", "/gensets/import/template", ADMIN, params={"format": "csv"}, raw=True)
+check("fleet CSV template has the agreed headers", s == 200 and gc.decode().splitlines()[0] == "Code,Serial number,Make,Model,kVA,Phase,Tank litres,Year,Hour meter,Location,Notes", gc[:120] if s == 200 else s)
+fleet_csv = ("Code,Serial number,Make,Model,kVA,Phase,Tank litres,Year,Hour meter,Location,Notes\r\n"
+             "DG-010,SN-010,Kirloskar,KG1-62.5,62.5,three,120,2022,1540.5,Bhosari yard,\r\n"
+             "DG-011,SN-011,Cummins,C125D5,125,3,200,2021,\"3,210\",Bhosari yard,New battery\r\n"
+             "DG-012,,Mahindra,15kVA,15,single,,,,,\r\n"
+             "dg-010,SN-099,Kirloskar,dup,62.5,,,,,,\r\n"
+             "DG-013,SN-013,Kirloskar,nokva,,,,,,,\r\n"
+             "DG-014,SN-014,Kirloskar,badkva,abc,,,,,,\r\n"
+             "DG-015,SN-015,Kirloskar,badphase,30,two,,,,,\r\n"
+             "DG-016,SN-016,Kirloskar,badmeter,30,,,,-5,,\r\n"
+             "DG-017,sn-010,Kirloskar,dupserial,30,,,,,,\r\n").encode()
+ff = {"file": ("fleet.csv", fleet_csv, "text/csv")}
+s, rep = call("POST", "/gensets/import", ADMIN, params={"commit": "false"}, files=ff)
+why = {r["row"]: (r["reason"] or "") for r in rep["rows"]} if s == 200 else {}
+check("fleet check: 3 new, 6 refused with reasons", s == 200 and rep["total"] == 9 and rep["newCount"] == 3 and rep["invalid"] == 6 and rep["committed"] is False
+      and "earlier in the file" in why[5] and "kVA" in why[6] and "not a number" in why[7] and "Phase" in why[8] and "Hour meter" in why[9] and "Serial" in why[10], (s, rep if s != 200 else why))
+check("fleet check saved nothing", not any(g["code"] == "DG-010" for g in call("GET", "/gensets", ADMIN)[1]))
+s, rep = call("POST", "/gensets/import", ADMIN, params={"commit": "true"}, files=ff)
+fl = {g["code"]: g for g in call("GET", "/gensets", ADMIN)[1]}
+check("fleet commit creates only the good rows", s == 200 and rep["created"] == 3 and rep["updated"] == 0 and {"DG-010", "DG-011", "DG-012"} <= set(fl) and "DG-013" not in fl)
+check("imported values parsed (phase words, meter with comma, new units AVAILABLE)", fl["DG-011"]["phase"] == "THREE" and float(fl["DG-011"]["hourMeter"]) == 3210
+      and fl["DG-012"]["phase"] == "SINGLE" and fl["DG-010"]["status"] == "AVAILABLE" and float(fl["DG-010"]["kva"]) == 62.5, fl.get("DG-011"))
+call("POST", f"/gensets/{fl['DG-010']['id']}/status", ADMIN, {"status": "IN_SERVICE"})
+again = ("Code,Serial number,Make,Model,kVA,Phase,Tank litres,Year,Hour meter,Location,Notes\r\n"
+         "DG-010,SN-010,KOEL,KG1-62.5,62.5,three,120,2022,1600,Chakan yard,\r\n").encode()
+s, rep = call("POST", "/gensets/import", ADMIN, params={"commit": "true"}, files={"file": ("fleet.csv", again, "text/csv")})
+g10 = call("GET", f"/gensets/{fl['DG-010']['id']}", ADMIN)[1]["genset"]
+check("re-import updates details and never the status", s == 200 and rep["updated"] == 1 and rep["created"] == 0 and rep["rows"][0]["status"] == "UPDATE"
+      and g10["make"] == "KOEL" and g10["location"] == "Chakan yard" and g10["status"] == "IN_SERVICE", (s, g10))
+call("POST", f"/gensets/{fl['DG-010']['id']}/status", ADMIN, {"status": "AVAILABLE"})
+check("fleet import needs FLEET:CREATE", call("POST", "/gensets/import", PRIYA, params={"commit": "false"}, files=ff)[0] == 403)
+check("fleet import: wrong file type refused", call("POST", "/gensets/import", ADMIN, params={"commit": "false"}, files={"file": ("f.txt", b"x", "text/plain")})[0] == 400)
+check("fleet import: file without the header refused", call("POST", "/gensets/import", ADMIN, params={"commit": "false"}, files={"file": ("f.csv", b"Name,Size\r\nx,1\r\n", "text/csv")})[0] == 400)
+s, a = call("GET", "/admin/activity/audit", ADMIN, params={"module": "FLEET", "action": "IMPORT", "size": 10})
+check("fleet imports in the activity log", s == 200 and a["total"] == 2)
+
 # ---------------------------------------------------------------- 12. other company is isolated
 print("\n== Tenant isolation")
 s, r = call("POST", "/auth/register", body={"email": "owner@othersolar.local", "password": "Other@2026x", "companyName": "Other Solar"})
