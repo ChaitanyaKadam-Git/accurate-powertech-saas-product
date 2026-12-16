@@ -10,9 +10,8 @@ const EMPTY: Part = { name: '', category: '', businessLine: 'BOTH', specificatio
 
 /** Masters > Parts: every part once with its price. Products use these parts; a price change applies to all of them. */
 @Component({
-  standalone: true,
-  imports: [FormsModule, DecimalPipe, DatePipe, IconComponent, ImagePickerComponent],
-  template: `
+    imports: [FormsModule, DecimalPipe, DatePipe, IconComponent, ImagePickerComponent],
+    template: `
     <div class="page-h">
       <div><h1>Parts</h1><p class="muted">Every component once, with its current price.</p></div>
       @if (auth.can('PARTS', 'CREATE')) {
@@ -153,7 +152,7 @@ const EMPTY: Part = { name: '', category: '', businessLine: 'BOTH', specificatio
         <div style="margin-top:12px"><button [disabled]="busy || !bulkText.trim()" (click)="importBulk()">Add parts</button><button class="ghost" (click)="bulk = false">Close</button></div>
       </div></div>
     }
-  `,
+  `
 })
 export class PartsComponent implements OnInit {
   private api = inject(Api);

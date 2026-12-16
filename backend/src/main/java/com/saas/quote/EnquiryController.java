@@ -5,7 +5,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -20,6 +22,8 @@ import java.util.stream.Collectors;
 public class EnquiryController {
     private final EnquiryRepo repo;
     private final EnquiryEventRepo events;
+    private final EnquiryPhotoRepo photos;
+    private final StorageService storage;
     private final CustomerRepo customers;
     private final UserRepo users;
     private final QuotationRepo quotations;
@@ -37,7 +41,8 @@ public class EnquiryController {
                BigDecimal capacity, String source, Long ownerId, String ownerName, String stage, String stageLabel, LocalDate stageDate,
                BigDecimal expectedValue, LocalDate nextFollowUp, BigDecimal orderValue, long quotationCount, Instant updatedAt) {}
     record QuoteRef(Long id, String docType, String refNo, LocalDate quoteDate, BigDecimal total) {}
-    record Detail(Enquiry enquiry, Customer customer, String ownerName, String stageLabel, List<EnquiryEvent> events, List<QuoteRef> quotations) {}
+    record Detail(Enquiry enquiry, Customer customer, String ownerName, String stageLabel, List<EnquiryEvent> events, List<QuoteRef> quotations,
+                  List<EnquiryPhoto> photos) {}
     record Stats(Map<String, Long> byStage, BigDecimal openValue, BigDecimal wonValueThisYear, long wonThisYear, long lostThisYear, List<Row> followUps) {}
 
     // ------------------------------------------------------------------ read
@@ -84,8 +89,10 @@ public class EnquiryController {
         Enquiry e = find(id, me);
         Customer c = customers.findByIdAndTenantId(e.getCustomerId(), me.tenantId()).orElse(null);
         List<QuoteRef> q = quotations.findByOwnerIdAndEnquiryIdOrderByIdDesc(me.tenantId(), e.getId()).stream()
+                .filter(x -> me.seesAllQuotations() || Objects.equals(x.getCreatedBy(), me.userId()))   // "own only" also applies here
                 .map(x -> new QuoteRef(x.getId(), x.getDocType(), x.getRefNo(), x.getQuoteDate(), x.getTotal())).toList();
-        return new Detail(e, c, names(me).get(e.getOwnerId()), stage(e).label, events.findByEnquiryIdOrderByIdDesc(e.getId()), q);
+        return new Detail(e, c, names(me).get(e.getOwnerId()), stage(e).label, events.findByEnquiryIdOrderByIdDesc(e.getId()), q,
+                photos.findByEnquiryIdOrderByIdAsc(e.getId()));
     }
 
     // ------------------------------------------------------------------ write
@@ -171,12 +178,45 @@ public class EnquiryController {
         return get(me, e.getId());
     }
 
+    /** Most site photos one enquiry keeps. */
+    static final int MAX_PHOTOS = 60;
+
+    /** Adds one site photo. The screen sends several one after another, so each stays under the upload size limit. */
+    @PostMapping(value = "/{id}/photos", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE) @Requires(module = AppModule.ENQUIRIES, right = Right.EDIT)
+    public Detail addPhoto(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestParam("file") MultipartFile file) throws IOException {
+        Enquiry e = find(id, me);
+        if (photos.countByEnquiryId(e.getId()) >= MAX_PHOTOS) throw bad("An enquiry can have at most " + MAX_PHOTOS + " site photos");
+        EnquiryPhoto p = new EnquiryPhoto();
+        p.setEnquiryId(e.getId());
+        p.setImageKey(storage.save(me.tenantId(), file, 1600));
+        p.setUserId(me.userId()); p.setUserName(me.name()); p.setAt(Instant.now());
+        photos.save(p);
+        e.setUpdatedAt(Instant.now());
+        return get(me, e.getId());
+    }
+
+    @DeleteMapping("/{id}/photos/{photoId}") @Requires(module = AppModule.ENQUIRIES, right = Right.EDIT)
+    public Detail deletePhoto(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @PathVariable Long photoId) {
+        Enquiry e = find(id, me);
+        EnquiryPhoto p = photos.findByIdAndEnquiryId(photoId, e.getId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Photo not found"));
+        photos.delete(p);
+        removeFile(p);
+        audit.log(me, AppModule.ENQUIRIES, "EDIT", "Enquiry", e.getId(), e.getRefNo() + ": site photo deleted");
+        return get(me, e.getId());
+    }
+
+    /** The row is what counts; a file that cannot be removed is only left behind. */
+    private void removeFile(EnquiryPhoto p) {
+        try { storage.delete(p.getImageKey()); } catch (IOException | RuntimeException ignored) { }
+    }
+
     /** Statements made for it stay; they are only unlinked. */
     @DeleteMapping("/{id}") @Requires(module = AppModule.ENQUIRIES, right = Right.DELETE)
     public void delete(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
         Enquiry e = find(id, me);
         for (Quotation q : quotations.findByOwnerIdAndEnquiryIdOrderByIdDesc(me.tenantId(), e.getId())) q.setEnquiryId(null);
         events.deleteByEnquiryId(e.getId());
+        for (EnquiryPhoto p : photos.findByEnquiryIdOrderByIdAsc(e.getId())) { photos.delete(p); removeFile(p); }
         audit.log(me, AppModule.ENQUIRIES, "DELETE", "Enquiry", e.getId(), e.getRefNo() + " " + e.getTitle());
         repo.delete(e);
     }

@@ -221,6 +221,9 @@ public class QuotationController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Capacity cannot be negative");
         if (in.getGstPercent() != null && in.getGstPercent().signum() < 0)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "GST cannot be negative");
+        for (QuoteItem i : in.getItems() == null ? List.<QuoteItem>of() : in.getItems())
+            if (i.getQty() != null && i.getQty().signum() < 0)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Quantity cannot be negative");   // a negative unit price stays allowed: discount lines
     }
 
     private static boolean blank(String s) { return s == null || s.isBlank(); }

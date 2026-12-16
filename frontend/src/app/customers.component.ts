@@ -10,9 +10,8 @@ const EMPTY: Customer = { code: '', name: '', contactPerson: '', phone: '', emai
 
 /** Masters > Customers: the clients a company quotes for. Picked in the statement form to fill the client details. */
 @Component({
-  standalone: true,
-  imports: [FormsModule, DatePipe, IconComponent, RouterLink],
-  template: `
+    imports: [FormsModule, DatePipe, IconComponent, RouterLink],
+    template: `
     <div class="page-h">
       <div><h1>Customers</h1><p class="muted">Your clients, each tracked by a customer code.</p></div>
       @if (auth.can('CUSTOMERS', 'CREATE')) { <button (click)="open()"><app-icon name="plus" [size]="18" /> Add customer</button> }
@@ -72,7 +71,7 @@ const EMPTY: Customer = { code: '', name: '', contactPerson: '', phone: '', emai
         </div>
       </div></div>
     }
-  `,
+  `
 })
 export class CustomersComponent implements OnInit {
   private api = inject(Api);

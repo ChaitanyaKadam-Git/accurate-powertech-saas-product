@@ -8,7 +8,8 @@ spring:
     password: ${DB_PASS:quotes}
   jpa:
     hibernate.ddl-auto: validate   # schema changes go through Flyway (src/main/resources/db/migration)
-    open-in-view: true
+    open-in-view: true   # needed: controllers return entities whose lazy lists (sections, items, parts) are read while writing JSON
+    properties.hibernate.default_batch_fetch_size: 50   # lists load the items of 50 quotations per query instead of one query each
   servlet.multipart:
     max-file-size: 20MB
     max-request-size: 20MB

@@ -10,9 +10,8 @@ const emptyPart = (): ProductPart => ({ partId: null, qty: 1 });
 
 /** Masters > Products: Genset / Solar setups and their parts. A statement can pull in every part of a product at once. */
 @Component({
-  standalone: true,
-  imports: [FormsModule, DecimalPipe, DatePipe, IconComponent, RouterLink],
-  template: `
+    imports: [FormsModule, DecimalPipe, DatePipe, IconComponent, RouterLink],
+    template: `
     <div class="page-h">
       <div><h1>Products</h1><p class="muted">Genset and solar setups built from <a routerLink="/parts">Parts</a>.</p></div>
       @if (auth.can('PRODUCTS', 'CREATE')) { <button (click)="open()"><app-icon name="plus" [size]="18" /> Add product</button> }
@@ -105,7 +104,7 @@ const emptyPart = (): ProductPart => ({ partId: null, qty: 1 });
         </div>
       </div></div>
     }
-  `,
+  `
 })
 export class ProductsComponent implements OnInit {
   private api = inject(Api);

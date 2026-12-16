@@ -7,9 +7,8 @@ import { IconComponent } from './icon.component';
 
 /** One customer: contact details, every enquiry (customer flow) and every statement, with totals. */
 @Component({
-  standalone: true,
-  imports: [DatePipe, DecimalPipe, RouterLink, IconComponent],
-  template: `
+    imports: [DatePipe, DecimalPipe, RouterLink, IconComponent],
+    template: `
     <p><a routerLink="/customers">&larr; All customers</a></p>
     @if (h; as h) {
       <div class="page-h">
@@ -67,7 +66,7 @@ import { IconComponent } from './icon.component';
       </div>
     }
     @if (error) { <p class="error">{{ error }}</p> }
-  `,
+  `
 })
 export class CustomerDetailComponent implements OnInit {
   private api = inject(Api);

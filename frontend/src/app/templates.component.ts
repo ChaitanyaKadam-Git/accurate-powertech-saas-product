@@ -18,9 +18,8 @@ const STYLES = [
 
 /** Masters > Templates: several templates per document type (quotation, proforma, invoice) and business line. */
 @Component({
-  standalone: true,
-  imports: [FormsModule, DatePipe, IconComponent],
-  template: `
+    imports: [FormsModule, DatePipe, IconComponent],
+    template: `
     <div class="page-h">
       <div><h1>Templates</h1><p class="muted">Starting sections and PDF options for quotations, several per line.</p></div>
       @if (auth.can('TEMPLATE_DATA', 'CREATE')) { <button (click)="open()"><app-icon name="plus" [size]="18" /> Add template</button> }
@@ -120,7 +119,7 @@ const STYLES = [
         </div>
       </div></div>
     }
-  `,
+  `
 })
 export class TemplatesComponent implements OnInit {
   private api = inject(Api);

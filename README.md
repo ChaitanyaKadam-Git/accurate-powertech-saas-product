@@ -28,14 +28,9 @@ Backend (needs Java 17, Maven, Postgres with db/user `quotes`):
     cd backend && JWT_SECRET=$(openssl rand -hex 48) mvn spring-boot:run
 `JWT_SECRET` is required (at least 32 characters); the backend refuses to start without it or with a placeholder.
 
-Frontend (Angular 17+; the project was not scaffolded with angular.json, so create it once):
-    npm i -g @angular/cli
-    ng new quote-ui --routing --style=css --ssr=false     # run in a temp folder
-    # copy the generated files into ./frontend (package.json, angular.json, tsconfig*, src/index.html, src/main.ts)
-    # then overwrite src/app/* and src/styles.css with the files from this repo
-    # make sure main.ts bootstraps AppComponent from './app/app.component' with appConfig
-    cd frontend && npm install && ng serve --proxy-config proxy.conf.json
-Open http://localhost:4200 and create an account.
+Frontend (Node 20+):
+    cd frontend && npm ci && npx ng serve --proxy-config proxy.conf.json
+Open http://localhost:4200 and sign in with the `SEED_ADMIN_*` account (or set `REGISTRATION_ENABLED=true` to create one).
 
 ## 2. Run everything with Docker
     cp .env.example .env     # set DB_PASS and JWT_SECRET

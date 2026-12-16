@@ -6,9 +6,8 @@ import { Api, ImportReport, RoleDto, UserDto, UserSave } from './api';
 import { IconComponent } from './icon.component';
 
 @Component({
-  standalone: true,
-  imports: [FormsModule, RouterLink, DatePipe, IconComponent],
-  template: `
+    imports: [FormsModule, RouterLink, DatePipe, IconComponent],
+    template: `
     <div class="page-h">
       <div><h1>Users</h1><p class="muted">Add people, assign roles and switch accounts on or off.</p></div>
       <div>
@@ -139,7 +138,7 @@ import { IconComponent } from './icon.component';
         }
       </div></div>
     }
-  `,
+  `
 })
 export class AdminUsersComponent implements OnInit {
   private api = inject(Api);

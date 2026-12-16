@@ -8,9 +8,8 @@ import { RightsMatrixComponent } from './rights-matrix.component';
 
 /** Administration > Grant access: pick a person, give them a role, then fine-tune the rights they need. */
 @Component({
-  standalone: true,
-  imports: [FormsModule, RouterLink, IconComponent, RightsMatrixComponent],
-  template: `
+    imports: [FormsModule, RouterLink, IconComponent, RightsMatrixComponent],
+    template: `
     <div class="page-h">
       <div><h1>Grant access</h1><p class="muted">Give a user a role and exactly the rights they need.</p></div>
     </div>
@@ -62,7 +61,7 @@ import { RightsMatrixComponent } from './rights-matrix.component';
       }
       @if (saved) { <span class="ok">Access saved</span> }
     }
-  `,
+  `
 })
 export class AdminAccessComponent implements OnInit {
   private api = inject(Api);

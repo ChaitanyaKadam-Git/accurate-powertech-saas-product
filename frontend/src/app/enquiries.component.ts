@@ -10,9 +10,8 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 
 /** Customer flow: every enquiry from first contact to commissioning, as a board (one column per stage) or a list. */
 @Component({
-  standalone: true,
-  imports: [FormsModule, DatePipe, DecimalPipe, RouterLink, IconComponent],
-  template: `
+    imports: [FormsModule, DatePipe, DecimalPipe, RouterLink, IconComponent],
+    template: `
     <div class="page-h">
       <div><h1>Enquiries</h1><p class="muted">Every enquiry from first contact to commissioning.</p></div>
       @if (auth.can('ENQUIRIES', 'CREATE')) { <button (click)="openNew()"><app-icon name="plus" [size]="18" /> New enquiry</button> }
@@ -116,7 +115,7 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
         <div style="margin-top:12px"><button [disabled]="busy" (click)="create()">Create enquiry</button><button class="ghost" (click)="f = null">Cancel</button></div>
       </div></div>
     }
-  `,
+  `
 })
 export class EnquiriesComponent implements OnInit {
   private api = inject(Api);

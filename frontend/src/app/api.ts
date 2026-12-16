@@ -57,9 +57,11 @@ export interface EnquiryRow {
   stageDate: string | null; expectedValue: number | null; nextFollowUp: string | null; orderValue: number | null; quotationCount: number; updatedAt: string;
 }
 export interface EnquiryEvent { id: number; kind: string; stage: string | null; eventDate: string; text: string; userName: string; at: string; }
+export interface EnquiryPhoto { id: number; imageKey: string; userName: string | null; at: string; }
 export interface EnquiryDetail {
   enquiry: Enquiry; customer: Customer | null; ownerName: string | null; stageLabel: string; events: EnquiryEvent[];
   quotations: { id: number; docType: string; refNo: string; quoteDate: string; total: number }[];
+  photos: EnquiryPhoto[];
 }
 export interface EnquiryStats { byStage: Record<string, number>; openValue: number; wonValueThisYear: number; wonThisYear: number; lostThisYear: number; followUps: EnquiryRow[]; }
 export interface CustomerHistory { customer: Customer; enquiryIds: number[]; statements: { id: number; refNo: string; businessLine: string; quoteDate: string; total: number; enquiryId: number | null }[]; }
@@ -185,6 +187,12 @@ export class Api {
     return this.http.post<EnquiryDetail>(`/api/enquiries/${id}/stage`, body);
   }
   addEnquiryNote(id: number, body: { kind: string; date?: string | null; text: string; nextFollowUp?: string | null }) { return this.http.post<EnquiryDetail>(`/api/enquiries/${id}/events`, body); }
+  addEnquiryPhoto(id: number, file: File) {
+    const fd = new FormData();
+    fd.append('file', file);
+    return this.http.post<EnquiryDetail>(`/api/enquiries/${id}/photos`, fd);
+  }
+  deleteEnquiryPhoto(id: number, photoId: number) { return this.http.delete<EnquiryDetail>(`/api/enquiries/${id}/photos/${photoId}`); }
   deleteEnquiry(id: number) { return this.http.delete(`/api/enquiries/${id}`); }
   customerHistory(id: number) { return this.http.get<CustomerHistory>(`/api/customers/${id}/history`); }
   customers() { return this.http.get<Customer[]>('/api/customers'); }

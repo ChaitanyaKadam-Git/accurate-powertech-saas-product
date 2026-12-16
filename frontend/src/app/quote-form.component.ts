@@ -10,9 +10,8 @@ import { ImagePickerComponent } from './image-picker.component';
 const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 @Component({
-  standalone: true,
-  imports: [ReactiveFormsModule, FormsModule, DecimalPipe, ImagePickerComponent, RouterLink],
-  template: `
+    imports: [ReactiveFormsModule, FormsModule, DecimalPipe, ImagePickerComponent, RouterLink],
+    template: `
     <div class="page-h">
       <div><h1>{{ id ? (form.value.refNo || docLabel) : 'New statement' }} <span class="badge">{{ docLabel }}</span> <span class="badge">{{ line.label }}</span>
         @if (enquiryRef) { <a class="badge" [routerLink]="['/enquiries', form.value.enquiryId]">For {{ enquiryRef }}</a> }
@@ -236,7 +235,7 @@ const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() 
         @if (auth.can('PDF', 'DOWNLOAD')) { <button type="button" (click)="save(true)">Save and download PDF</button> }
       } @else { <p class="hint">You have view-only access to this statement.</p> }
     </form>
-  `,
+  `
 })
 export class QuoteFormComponent implements OnInit {
   private fb = inject(FormBuilder);
