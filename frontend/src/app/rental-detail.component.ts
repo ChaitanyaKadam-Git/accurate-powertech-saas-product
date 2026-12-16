@@ -87,8 +87,10 @@ const EMPTY: RentalContract = { customerId: null, gensetId: null, siteAddress: '
           <div style="margin-top:12px">
             <button [disabled]="busy" (click)="save()">{{ isNew ? (opening ? 'Enter as on rent' : 'Create draft contract') : 'Save changes' }}</button>
             @if (isNew) { <a class="btn ghost" routerLink="/rentals">Cancel</a> }
-            @if (!isNew && canDelete) { <button class="ghost danger" [disabled]="busy" (click)="remove()">Delete contract</button> }
           </div>
+        }
+        @if (!isNew && canDelete) {
+          <div style="margin-top:12px"><button class="ghost danger" [disabled]="busy" (click)="remove()">Delete contract</button></div>
         }
       </div>
     }
@@ -192,8 +194,7 @@ export class RentalDetailComponent implements OnInit {
   get readOnly() { return this.isNew ? false : !this.canEdit || this.status === 'CLOSED' || this.status === 'CANCELLED'; }
   get showDispatch() { return !!this.d && (!!this.d.dispatch || this.status === 'CONFIRMED'); }
   get showReturn() { return !!this.d && (!!this.d.returned || this.status === 'ON_RENT'); }
-  get short() { const c = this.d?.contract; return c ? Math.max(0, Number(c.depositRequired || 0) - this.received) : 0; }
-  get received() { return (this.d?.deposits ?? []).filter(e => e.type === 'RECEIVED').reduce((s, e) => s + Number(e.amount), 0); }
+  get short() { const c = this.d?.contract; return c ? Math.max(0, Number(c.depositRequired || 0) - Number(this.d?.depositHeld || 0)) : 0; }
   /** Free gensets, plus the one already on this draft even if it is no longer free. */
   get pickable(): Genset[] {
     const mine = this.d?.genset;

@@ -98,7 +98,9 @@ contract if any, past contracts).
 Import: the fleet can be loaded from an Excel sheet, built on `Sheets` the way parts and users are imported
 (`PartImportService`). Columns: code, serial number, make, model, kVA, phase, tank litres, year, hour meter, location,
 notes. Rows are matched on code: new codes are added, existing ones updated, and status is never changed by import.
-The result lists rows added, updated and refused with the reason. Needs `FLEET:CREATE`. (Decided by the user.)
+The result lists rows added, updated and refused with the reason. Needs `FLEET:CREATE`; a row that updates an existing
+genset also needs `FLEET:EDIT`. An empty cell or a missing column leaves the stored value, and a genset held by a
+contract keeps its location and hour meter. (Import decided by the user; these limits added after review.)
 
 ### Rental quotation
 
@@ -215,7 +217,7 @@ A handover is saved in two steps, because photos travel one request each (design
 
 A draft can be edited or discarded freely. An abandoned draft leaves contract and genset as they were.
 
-Completing a dispatch is refused unless the contract is `CONFIRMED`, `signedOn` is set, and deposit received is at least
+Completing a dispatch is refused unless the contract is `CONFIRMED`, `signedOn` is set, and deposit held (received less adjusted and refunded) is at least
 `depositRequired`. A user with the Admin role may override with a written reason; the override and reason go to the
 activity log and show on the contract.
 

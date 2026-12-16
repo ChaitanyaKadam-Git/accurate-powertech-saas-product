@@ -49,10 +49,13 @@ public class GensetImportService {
         BigDecimal kva = number(UserImportService.get(c, col, "kVA"), "kVA", e);
         if (kva == null && e.stream().noneMatch(x -> x.startsWith("kVA"))) e.add("kVA is required");
         else if (kva != null && kva.signum() <= 0) e.add("kVA must be more than zero");
-        String phase = phase(UserImportService.get(c, col, "Phase"));
-        if (phase == null) e.add("Phase must be Single or Three");
+        else if (kva != null && kva.compareTo(MAX_KVA) > 0) { e.add("kVA is too large"); kva = null; }
+        String phaseText = UserImportService.get(c, col, "Phase");
+        String phase = phaseText == null || phaseText.isBlank() ? null : phase(phaseText);     // empty: Three for a new genset, unchanged for an existing one
+        if (phase == null && phaseText != null && !phaseText.isBlank()) e.add("Phase must be Single or Three");
         BigDecimal tank = number(UserImportService.get(c, col, "Tank litres"), "Tank litres", e);
         if (tank != null && tank.signum() < 0) e.add("Tank litres cannot be negative");
+        else if (tank != null && tank.compareTo(MAX_TANK) > 0) { e.add("Tank litres is too large"); tank = null; }
         BigDecimal yearNo = number(UserImportService.get(c, col, "Year"), "Year", e);
         Integer year = null;
         if (yearNo != null) {
@@ -62,8 +65,10 @@ public class GensetImportService {
         BigDecimal meter = number(UserImportService.get(c, col, "Hour meter"), "Hour meter", e);
         if (meter != null && !validMeter(meter)) e.add("Hour meter must be zero or more, with at most one decimal");
         return new Row(rowNo, code, cell(c, col, "Serial number", 120), cell(c, col, "Make", 255), cell(c, col, "Model", 255), kva,
-                phase == null ? "THREE" : phase, tank, year, meter, cell(c, col, "Location", 255), cell(c, col, "Notes", 2000), e);
+                phase, tank, year, meter, cell(c, col, "Location", 255), cell(c, col, "Notes", 2000), e);
     }
+
+    static final BigDecimal MAX_KVA = new BigDecimal("100000"), MAX_TANK = new BigDecimal("1000000");
 
     /** An hour-meter reading: never negative, one decimal place at most. */
     static boolean validMeter(BigDecimal v) {

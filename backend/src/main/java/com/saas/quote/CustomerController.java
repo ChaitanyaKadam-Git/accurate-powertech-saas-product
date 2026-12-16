@@ -24,10 +24,11 @@ public class CustomerController {
 
     record Save(String code, String name, String contactPerson, String phone, String email, String gstin, String address, String city, String notes) {}
 
-    /** The statement form uses this list too, so quotation creators can read it without the CUSTOMERS module. */
+    /** The statement and rental contract forms use this list too, so their creators can read it without the CUSTOMERS module. */
     @GetMapping
     public List<Customer> list(@AuthenticationPrincipal AuthUser me) {
-        if (!me.can(AppModule.CUSTOMERS, Right.VIEW) && !me.canAny(AppModule.QUOTATIONS, Right.CREATE, Right.EDIT))
+        if (!me.can(AppModule.CUSTOMERS, Right.VIEW) && !me.canAny(AppModule.QUOTATIONS, Right.CREATE, Right.EDIT)
+                && !me.canAny(AppModule.RENTALS, Right.CREATE, Right.EDIT))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You do not have permission to view (" + AppModule.CUSTOMERS.label + ")");
         return repo.findByTenantIdOrderByNameAsc(me.tenantId());
     }

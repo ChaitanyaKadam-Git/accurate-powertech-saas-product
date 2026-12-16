@@ -22,6 +22,17 @@ public class RentalService {
     private final RentalHandoverPhotoRepo handoverPhotos;
     private final StorageService storage;
     private final AuditService audit;
+    private final jakarta.persistence.EntityManager em;
+
+    /**
+     * The contract for a change: its row is locked until the transaction ends and its state is read after the lock is held,
+     * so two requests on one contract go one after the other and the second sees what the first did.
+     */
+    public RentalContract lock(Long id, AuthUser me) {
+        RentalContract c = contracts.lock(id, me.tenantId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Rental contract not found"));
+        em.refresh(c);
+        return c;
+    }
 
     public RentalContract find(Long id, AuthUser me) {
         return contracts.findByIdAndTenantId(id, me.tenantId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Rental contract not found"));
@@ -29,7 +40,7 @@ public class RentalService {
 
     /** DRAFT -> CONFIRMED: the chosen genset must be free; it becomes Reserved for this contract. */
     public RentalContract confirm(AuthUser me, Long contractId) {
-        RentalContract c = find(contractId, me);
+        RentalContract c = lock(contractId, me);
         if (c.statusValue() != RentalStatus.DRAFT) throw conflict("Only a draft contract can be confirmed. This one is " + c.statusValue().label.toLowerCase() + ".");
         if (c.getGensetId() == null) throw conflict("Choose the genset for this contract before confirming it.");
         GensetUnit g = reserve(me, c.getGensetId());
@@ -42,7 +53,7 @@ public class RentalService {
 
     /** A confirmed contract takes another free genset; the first one is released. */
     public RentalContract swapGenset(AuthUser me, Long contractId, Long gensetId) {
-        RentalContract c = find(contractId, me);
+        RentalContract c = lock(contractId, me);
         if (c.statusValue() != RentalStatus.CONFIRMED) throw conflict("The genset can be swapped only on a confirmed contract that has not been dispatched.");
         if (gensetId == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose the genset to swap to");
         if (gensetId.equals(c.getGensetId())) throw conflict("This genset is already reserved for this contract.");
@@ -59,7 +70,7 @@ public class RentalService {
 
     /** DRAFT or CONFIRMED -> CANCELLED; a reserved genset becomes Available again. */
     public RentalContract cancel(AuthUser me, Long contractId) {
-        RentalContract c = find(contractId, me);
+        RentalContract c = lock(contractId, me);
         RentalStatus st = c.statusValue();
         if (!st.beforeDispatch()) throw conflict("A contract can be cancelled only before dispatch. This one is " + st.label.toLowerCase() + ".");
         if (st == RentalStatus.CONFIRMED && c.getGensetId() != null)
@@ -74,7 +85,7 @@ public class RentalService {
 
     /** RETURNED -> CLOSED, once no deposit is held any more. */
     public RentalContract close(AuthUser me, Long contractId) {
-        RentalContract c = find(contractId, me);
+        RentalContract c = lock(contractId, me);
         if (c.statusValue() != RentalStatus.RETURNED) throw conflict("A contract can be closed only after the genset has been returned.");
         BigDecimal held = depositHeld(c.getId());
         if (held.signum() != 0) throw conflict("Rs. " + held.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
@@ -92,12 +103,6 @@ public class RentalService {
         for (RentalDepositEntry e : deposits.findByContractIdOrderByIdAsc(contractId))
             held = RentalDepositEntry.RECEIVED.equals(e.getType()) ? held.add(e.getAmount()) : held.subtract(e.getAmount());
         return held;
-    }
-
-    /** All deposit money ever received on the contract (what the dispatch rule compares with the deposit required). */
-    public BigDecimal depositReceived(Long contractId) {
-        return deposits.findByContractIdOrderByIdAsc(contractId).stream().filter(e -> RentalDepositEntry.RECEIVED.equals(e.getType()))
-                .map(RentalDepositEntry::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
     /** Removes the dispatch / return records of a contract with their photos; draftsOnly keeps the completed ones. */

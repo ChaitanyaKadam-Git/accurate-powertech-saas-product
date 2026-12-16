@@ -146,7 +146,7 @@ public class RentalController {
     /** Terms can change until dispatch; afterwards only the expected end date, the site contact and the notes. */
     @PutMapping("/{id}") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
     public Detail update(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody Save in) {
-        RentalContract c = service.find(id, me);
+        RentalContract c = service.lock(id, me);
         RentalStatus st = c.statusValue();
         if (st == RentalStatus.CLOSED || st == RentalStatus.CANCELLED) throw RentalService.conflict("A " + st.label.toLowerCase() + " contract cannot be changed.");
         if (st.beforeDispatch()) {
@@ -181,7 +181,7 @@ public class RentalController {
 
     @DeleteMapping("/{id}") @Requires(module = AppModule.RENTALS, right = Right.DELETE)
     public void delete(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
-        RentalContract c = service.find(id, me);
+        RentalContract c = service.lock(id, me);
         RentalStatus st = c.statusValue();
         if (st != RentalStatus.DRAFT && st != RentalStatus.CANCELLED) throw RentalService.conflict("Only a draft or cancelled contract can be deleted.");
         if (service.depositHeld(c.getId()).signum() != 0) throw RentalService.conflict("Deposit is still held on this contract. Refund it first.");
@@ -198,7 +198,7 @@ public class RentalController {
     /** Entries are never edited: a wrong one is deleted by an administrator and entered again. */
     @PostMapping("/{id}/deposits") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
     public Detail addDeposit(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody DepositSave in) {
-        RentalContract c = service.find(id, me);
+        RentalContract c = service.lock(id, me);
         String type = in.type() == null ? "" : in.type().trim().toUpperCase();
         if (!DEPOSIT_TYPES.contains(type)) throw bad("Entry must be RECEIVED, ADJUSTED or REFUNDED");
         if (in.amount() == null || in.amount().signum() <= 0) throw bad("Amount must be more than zero");
@@ -224,7 +224,7 @@ public class RentalController {
     @DeleteMapping("/{id}/deposits/{entryId}") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
     public Detail deleteDeposit(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @PathVariable Long entryId) {
         if (!me.admin()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only an administrator can delete a deposit entry");
-        RentalContract c = service.find(id, me);
+        RentalContract c = service.lock(id, me);
         RentalDepositEntry e = deposits.findByIdAndContractId(entryId, c.getId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Deposit entry not found"));
         if (c.statusValue() == RentalStatus.CLOSED) throw RentalService.conflict("This contract is closed.");
         if (RentalDepositEntry.RECEIVED.equals(e.getType()) && service.depositHeld(c.getId()).compareTo(e.getAmount()) < 0)

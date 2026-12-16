@@ -227,6 +227,7 @@ public class EnquiryController {
     public void delete(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
         Enquiry e = find(id, me);
         for (Quotation q : quotations.findByOwnerIdAndEnquiryIdOrderByIdDesc(me.tenantId(), e.getId())) q.setEnquiryId(null);
+        for (RentalContract c : rentals.findByTenantIdAndEnquiryIdOrderByIdDesc(me.tenantId(), e.getId())) c.setEnquiryId(null);
         events.deleteByEnquiryId(e.getId());
         for (EnquiryPhoto p : photos.findByEnquiryIdOrderByIdAsc(e.getId())) { photos.delete(p); removeFile(p); }
         audit.log(me, AppModule.ENQUIRIES, "DELETE", "Enquiry", e.getId(), e.getRefNo() + " " + e.getTitle());

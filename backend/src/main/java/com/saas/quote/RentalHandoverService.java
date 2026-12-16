@@ -114,6 +114,7 @@ public class RentalHandoverService {
         RentalContract c = lock(me, contractId);
         if (c.statusValue() == RentalStatus.CLOSED) throw RentalService.conflict("This contract is closed.");
         RentalHandover h = find(c, kind);
+        evidenceGuard(me, h);
         if (photos.countByHandoverId(h.getId()) >= MAX_PHOTOS) throw bad("A " + kind.toLowerCase() + " can have at most " + MAX_PHOTOS + " photos");
         RentalHandoverPhoto p = new RentalHandoverPhoto();
         p.setHandoverId(h.getId());
@@ -121,16 +122,26 @@ public class RentalHandoverService {
         p.setCaption(GensetController.trim(caption, 255));
         p.setUserId(me.userId()); p.setUserName(me.name()); p.setAt(Instant.now());
         photos.save(p);
+        if (h.isCompleted()) audit.log(me, AppModule.RENTALS, "PHOTO", "RentalContract", c.getId(), c.getRefNo() + " " + kind.toLowerCase() + ": photo added after completion");
+    }
+
+    /** Photos of a completed dispatch or return are evidence: only its author or an administrator changes them. */
+    private void evidenceGuard(AuthUser me, RentalHandover h) {
+        if (h.isCompleted() && !me.admin() && !Objects.equals(h.getUserId(), me.userId()))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only " + h.getUserName() + " or an administrator can change the photos of this record");
     }
 
     public void deletePhoto(AuthUser me, Long contractId, String kind, Long photoId) {
         RentalContract c = lock(me, contractId);
         if (c.statusValue() == RentalStatus.CLOSED) throw RentalService.conflict("This contract is closed.");
         RentalHandover h = find(c, kind);
+        evidenceGuard(me, h);
         RentalHandoverPhoto p = photos.findByIdAndHandoverId(photoId, h.getId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Photo not found"));
         if (h.isCompleted() && photos.countByHandoverId(h.getId()) <= 1) throw RentalService.conflict("A completed " + kind.toLowerCase() + " keeps at least one photo.");
         photos.delete(p);
         removeFile(p.getImageKey());
+        if (h.isCompleted()) audit.log(me, AppModule.RENTALS, "PHOTO", "RentalContract", c.getId(), c.getRefNo() + " " + kind.toLowerCase() + ": photo removed after completion"
+                + (p.getCaption() == null ? "" : " (" + p.getCaption() + ")"));
     }
 
     /** Checks the rules, then moves the contract and the genset. */
@@ -148,8 +159,8 @@ public class RentalHandoverService {
 
         if (dispatch) {
             String missing = c.getSignedOn() == null ? "The agreement is not marked as signed (signed on date is empty)."
-                    : rentals.depositReceived(c.getId()).compareTo(c.getDepositRequired()) < 0
-                    ? "Deposit received is Rs. " + num(rentals.depositReceived(c.getId())) + " of Rs. " + num(c.getDepositRequired()) + " required." : null;
+                    : rentals.depositHeld(c.getId()).compareTo(c.getDepositRequired()) < 0
+                    ? "Deposit held is Rs. " + num(rentals.depositHeld(c.getId())) + " of Rs. " + num(c.getDepositRequired()) + " required." : null;
             if (missing != null) {
                 String reason = overrideReason == null ? "" : overrideReason.trim();
                 if (!me.admin() || reason.isEmpty())
@@ -208,8 +219,7 @@ public class RentalHandoverService {
     // ------------------------------------------------------------------ helpers
     /** The contract with its row locked, so two people completing or correcting at once go one after the other. */
     private RentalContract lock(AuthUser me, Long contractId) {
-        RentalContract c = rentals.find(contractId, me);
-        return contracts.lock(c.getId(), me.tenantId()).orElse(c);
+        return rentals.lock(contractId, me);
     }
 
     private static void checkReadings(BigDecimal meter, Integer fuel, boolean required) {

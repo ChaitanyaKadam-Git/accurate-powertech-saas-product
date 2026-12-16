@@ -1151,6 +1151,61 @@ check("other company cannot read our photo via ../", call("GET", "/files", OTHER
 s, oa = call("GET", "/admin/activity/audit", OTHER, params={"size": 200})
 check("other company's audit trail is empty of our data", s == 200 and all("Shree Sai" not in (x["detail"] or "") for x in oa["items"]))
 
+# ---------------------------------------------------------------- 13. findings of the whole-branch review
+print("\n== Rental: review findings")
+sid = people["sneha@accuratepowertech.local"]["id"]
+call("PUT", f"/admin/users/{sid}/permissions", ADMIN, {"rights": ["RENTALS:VIEW", "RENTALS:CREATE", "RENTALS:EDIT", "FLEET:VIEW", "FLEET:CREATE"]})
+s, cl = call("GET", "/customers", SNEHA)
+check("a user with only rental rights can load the customer list for a new contract", s == 200 and any(c["id"] == cmetro["id"] for c in cl), s)
+mkg = lambda code: call("POST", "/gensets", ADMIN, {"code": code, "kva": 62.5, "make": "Kirloskar", "model": "KG1", "serialNo": "SN-" + code,
+                                                    "location": "Bhosari yard", "tankLitres": 120})[1]
+x1 = mkg("DG-X1")
+xget = lambda: call("GET", f"/gensets/{x1['id']}", ADMIN)[1]["genset"]
+imp = lambda token, text: call("POST", "/gensets/import", token, params={"commit": "true"}, files={"file": ("f.csv", text.encode(), "text/csv")})
+s, rp = imp(SNEHA, "Code,kVA\r\nDG-X1,125\r\n")
+g = xget()
+check("import without the right to edit gensets leaves an existing genset alone", s == 200 and rp["updated"] == 0 and rp["rows"][0]["status"] == "INVALID"
+      and float(g["kva"]) == 62.5 and g["make"] == "Kirloskar", (s, rp))
+s, rp = imp(ADMIN, "Code,kVA\r\nDG-X1,125\r\n")
+g = xget()
+check("import update keeps what the sheet leaves blank or has no column for", s == 200 and rp["updated"] == 1 and float(g["kva"]) == 125 and g["make"] == "Kirloskar"
+      and g["serialNo"] == "SN-DG-X1" and g["location"] == "Bhosari yard" and float(g["tankLitres"]) == 120, (s, rp, g))
+s, rp = imp(ADMIN, "Code,Serial number,Make,Model,kVA,Phase,Tank litres\r\nDG-X8,,,,62.5,,\r\nDG-X9,,,,770012345678,,\r\nDG-X7,,,,30,,990000000000\r\n")
+check("oversized numbers in the sheet are bad rows, the good row still imports", s == 200 and rp.get("created") == 1
+      and [r["status"] for r in rp.get("rows", [])] == ["NEW", "INVALID", "INVALID"], (s, rp))
+check("tank size out of range refused on the genset form (400)", call("POST", "/gensets", ADMIN, {"code": "DG-X6", "kva": 30, "tankLitres": 990000000000})[0] == 400)
+s, ex = enq(ADMIN, {"customerId": cmetro["id"], "businessLine": "GENSET", "title": "62.5 kVA on rent for site work", "capacity": 62.5})
+xb = {**rbase, "gensetId": x1["id"], "depositRequired": 50000}
+s, cx = rent(ADMIN, {**xb, "enquiryId": ex["enquiry"]["id"]})
+CX = cx["contract"]["id"]
+sd = call("DELETE", f"/enquiries/{ex['enquiry']['id']}", ADMIN)[0]
+cur = rget(CX)["contract"]
+s2 = call("PUT", f"/rentals/{CX}", ADMIN, {**xb, "enquiryId": cur["enquiryId"], "signedOn": iso(td)})[0]
+check("deleting an enquiry unlinks its rental contracts, which can still be saved", sd == 200 and cur["enquiryId"] is None and s2 == 200, (sd, cur["enquiryId"], s2))
+call("PUT", f"/rentals/{CX}", ADMIN, {**xb, "signedOn": iso(td)})
+call("POST", f"/rentals/{CX}/confirm", ADMIN)
+dep(ADMIN, CX, {"type": "RECEIVED", "amount": 50000}); dep(ADMIN, CX, {"type": "REFUNDED", "amount": 50000})
+ho(SNEHA, CX, "dispatch", hbody); hphoto(SNEHA, CX, "dispatch"); hphoto(SNEHA, CX, "dispatch")
+check("deposit received and then refunded does not open the dispatch gate (409)",
+      (lambda r: r[0] == 409 and "eposit" in r[1].get("message", ""))(hdone(SNEHA, CX, "dispatch")))
+dep(ADMIN, CX, {"type": "RECEIVED", "amount": 50000})
+check("dispatch completes once the deposit is held", hdone(SNEHA, CX, "dispatch")[0] == 200 and rget(CX)["contract"]["status"] == "ON_RENT")
+xph = rget(CX)["dispatch"]["photos"]
+check("photo of a completed dispatch cannot be removed by someone who did not record it (403)",
+      call("DELETE", f"/rentals/{CX}/handovers/dispatch/photos/{xph[0]['id']}", PRIYA)[0] == 403)
+check("photo cannot be added to a completed dispatch by someone who did not record it (403)", hphoto(PRIYA, CX, "dispatch")[0] == 403)
+sdel = call("DELETE", f"/rentals/{CX}/handovers/dispatch/photos/{xph[0]['id']}", ADMIN)[0]
+s, au = call("GET", "/admin/activity/audit", ADMIN, params={"size": 40})
+check("removing a photo from a completed dispatch is logged", sdel == 200 and any("photo" in (x["detail"] or "").lower() and cx["contract"]["refNo"] in (x["detail"] or "")
+                                                                                 for x in au["items"]), sdel)
+s, rp = imp(ADMIN, "Code,kVA,Location,Hour meter\r\nDG-X1,125,Yard B,5\r\n")
+g = xget()
+check("import does not move or re-meter a genset that is out on rent", s == 200 and g["location"] == rbase["siteAddress"] and float(g["hourMeter"]) == 1600, (s, g))
+got = []
+ts = [threading.Thread(target=lambda: got.append(dep(ADMIN, CX, {"type": "REFUNDED", "amount": 50000})[0])) for _ in range(2)]
+[t.start() for t in ts]; [t.join() for t in ts]
+check("two refunds of the whole deposit at the same moment: one goes through, one is refused", sorted(got) == [200, 409] and held(CX) == 0, (got, held(CX)))
+
 ok = sum(1 for r in results if r[0]); bad = [r for r in results if not r[0]]
 print(f"\n{ok}/{len(results)} checks passed")
 for r in bad: print("FAILED:", r[1], r[2])
