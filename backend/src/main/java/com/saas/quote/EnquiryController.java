@@ -84,6 +84,7 @@ public class EnquiryController {
         Enquiry e = find(id, me);
         Customer c = customers.findByIdAndTenantId(e.getCustomerId(), me.tenantId()).orElse(null);
         List<QuoteRef> q = quotations.findByOwnerIdAndEnquiryIdOrderByIdDesc(me.tenantId(), e.getId()).stream()
+                .filter(x -> me.seesAllQuotations() || Objects.equals(x.getCreatedBy(), me.userId()))   // "own only" also applies here
                 .map(x -> new QuoteRef(x.getId(), x.getDocType(), x.getRefNo(), x.getQuoteDate(), x.getTotal())).toList();
         return new Detail(e, c, names(me).get(e.getOwnerId()), stage(e).label, events.findByEnquiryIdOrderByIdDesc(e.getId()), q);
     }

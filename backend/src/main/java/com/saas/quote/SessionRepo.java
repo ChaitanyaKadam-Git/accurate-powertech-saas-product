@@ -13,4 +13,7 @@ public interface SessionRepo extends JpaRepository<LoginSession, Long>, JpaSpeci
 
     @Modifying @Query("update LoginSession s set s.signedOutAt = :at, s.signOutReason = :why where s.userId = :uid and s.signedOutAt is null")
     int closeAll(Long uid, Instant at, String why);
+
+    @Modifying @Query("update LoginSession s set s.signedOutAt = :at, s.signOutReason = :why where s.userId = :uid and s.id <> :keep and s.signedOutAt is null")
+    int closeOthers(Long uid, Long keep, Instant at, String why);
 }

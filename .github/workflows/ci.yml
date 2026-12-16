@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches-ignore: [main]   # main is covered by deploy.yml
+    branches-ignore: [main]   # main is covered by release.yml
   workflow_call:
 
 permissions:
@@ -47,3 +47,52 @@ jobs:
       - run: npm ci
       - name: Production build
         run: npx ng build --configuration production
+
+  e2e:
+    name: End-to-end flows (API)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: quotes
+          POSTGRES_USER: quotes
+          POSTGRES_PASSWORD: quotes
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U quotes -d quotes" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DB_URL: jdbc:postgresql://localhost:5432/quotes
+      DB_USER: quotes
+      DB_PASS: quotes
+      REGISTRATION_ENABLED: "true"
+      SEED_ADMIN_EMAIL: admin@accuratepowertech.local
+      SEED_ADMIN_PASSWORD: ChangeMe@123
+      SEED_ADMIN_NAME: Rahul Admin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - name: Build the backend
+        working-directory: backend
+        run: mvn -B -q package -DskipTests
+      - name: Start the backend on an empty database
+        working-directory: backend
+        run: |
+          export JWT_SECRET="$(openssl rand -hex 48)"
+          nohup java -jar target/quote-1.0.0.jar > backend.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -fsS http://localhost:8080/actuator/health 2>/dev/null | grep -q UP && exit 0
+            sleep 2
+          done
+          echo "backend did not start"; tail -80 backend.log; exit 1
+      - name: Run every flow (scripts/e2e_local.py)
+        run: python3 scripts/e2e_local.py
+      - name: Backend log
+        if: failure()
+        run: tail -150 backend/backend.log

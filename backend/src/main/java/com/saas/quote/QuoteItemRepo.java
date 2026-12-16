@@ -6,4 +6,5 @@ import java.util.List;
 
 public interface QuoteItemRepo extends JpaRepository<QuoteItem, Long> {
     List<QuoteItem> findByQuotationOwnerIdOrderByIdDesc(Long ownerId, Pageable page);
+    List<QuoteItem> findByQuotationOwnerIdAndQuotationCreatedByOrderByIdDesc(Long ownerId, Long createdBy, Pageable page);
 }

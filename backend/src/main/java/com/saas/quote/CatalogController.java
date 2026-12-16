@@ -19,11 +19,21 @@ public class CatalogController {
     @GetMapping @Transactional(readOnly = true) @Requires(module = AppModule.QUOTATIONS, right = Right.VIEW)
     public List<Entry> catalog(@AuthenticationPrincipal AuthUser me) {
         Map<String, Entry> m = new LinkedHashMap<>();
-        for (QuoteItem i : items.findByQuotationOwnerIdOrderByIdDesc(me.tenantId(), PageRequest.of(0, 3000))) {
-            if (i.getEquipment() == null || i.getEquipment().isBlank()) continue;
-            m.putIfAbsent(i.getEquipment().trim().toLowerCase(),
-                    new Entry(i.getEquipment().trim(), i.getSpecification(), i.getMake(), i.getUom(), i.getUnitPrice(), i.getImageKey()));
+        List<QuoteItem> all = items.findByQuotationOwnerIdOrderByIdDesc(me.tenantId(), PageRequest.of(0, 3000));
+        if (me.seesAllQuotations()) {
+            for (QuoteItem i : all) add(m, i, true);
+        } else {
+            // "Own only": the person's own items first, with their prices. Equipment used by colleagues is still offered
+            // for auto-fill (name, specification, make, unit), but without the price that colleague quoted.
+            for (QuoteItem i : items.findByQuotationOwnerIdAndQuotationCreatedByOrderByIdDesc(me.tenantId(), me.userId(), PageRequest.of(0, 3000))) add(m, i, true);
+            for (QuoteItem i : all) add(m, i, false);
         }
         return new ArrayList<>(m.values());
+    }
+
+    private static void add(Map<String, Entry> m, QuoteItem i, boolean withPrice) {
+        if (i.getEquipment() == null || i.getEquipment().isBlank()) return;
+        m.putIfAbsent(i.getEquipment().trim().toLowerCase(),
+                new Entry(i.getEquipment().trim(), i.getSpecification(), i.getMake(), i.getUom(), withPrice ? i.getUnitPrice() : null, i.getImageKey()));
     }
 }
