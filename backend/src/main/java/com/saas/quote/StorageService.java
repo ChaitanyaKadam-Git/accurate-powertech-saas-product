@@ -38,9 +38,12 @@ public class StorageService {
     private boolean isS3() { return "s3".equals(mode); }
 
     /** Validates it is a real image, shrinks to max 800px wide and re-encodes as JPEG (keeps the PDF small with 60+ photos). */
-    public String save(Long uid, MultipartFile f) throws IOException {
+    public String save(Long uid, MultipartFile f) throws IOException { return save(uid, f, 800); }
+
+    /** Same, with another width limit: site photos keep 1600px so details stay readable when opened full size. */
+    public String save(Long uid, MultipartFile f, int maxWidth) throws IOException {
         BufferedImage src = decode(f);
-        int w = Math.min(800, src.getWidth());
+        int w = Math.min(maxWidth, src.getWidth());
         int h = Math.max(1, src.getHeight() * w / src.getWidth());
         BufferedImage rgb = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = rgb.createGraphics();
@@ -94,6 +97,12 @@ public class StorageService {
     public byte[] load(String key) throws IOException {
         if (isS3()) return s3.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(key).build()).asByteArray();
         return Files.readAllBytes(path(key));
+    }
+
+    /** Removes a stored photo. A file that is already gone is not an error. */
+    public void delete(String key) throws IOException {
+        if (isS3()) s3.deleteObject(b -> b.bucket(bucket).key(key));
+        else Files.deleteIfExists(path(key));
     }
 
     /** Exactly the shape save() writes: "<tenant id>/<uuid>.jpg". Anything else (for example "1/../2/x.jpg") is rejected. */
