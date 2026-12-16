@@ -99,7 +99,12 @@ public class RentalController {
             int allowed = q.getRentalQuantity() == null ? 1 : q.getRentalQuantity();
             long made = repo.findByTenantIdAndQuotationId(me.tenantId(), q.getId()).stream().filter(c -> c.statusValue() != RentalStatus.CANCELLED).count();
             if (made >= allowed) throw RentalService.conflict(q.getRefNo() + " quotes " + allowed + " genset(s) and already has " + made + " rental contract(s).");
-            in = new Save(first(in.customerId(), q.getCustomerId()), first(in.enquiryId(), q.getEnquiryId()), q.getId(), in.gensetId(),
+            Long customerId = first(in.customerId(), q.getCustomerId());
+            if (customerId == null && q.getClientName() != null)      // client typed by hand on the quotation: use the saved customer of that name
+                customerId = customers.findFirstByTenantIdAndNameIgnoreCase(me.tenantId(), q.getClientName().trim()).map(Customer::getId).orElse(null);
+            if (customerId == null) throw bad("\"" + q.getClientName() + "\" is not a saved customer. Open " + q.getRefNo()
+                    + ", choose the customer under \"Select a saved customer\", save, then create the rental contract.");
+            in = new Save(customerId, first(in.enquiryId(), q.getEnquiryId()), q.getId(), in.gensetId(),
                     first(in.siteAddress(), q.getProjectLocation()), first(in.siteContact(), q.getContactPerson()), first(in.sitePhone(), q.getPhone()),
                     in.startDate(), in.expectedEndDate(), first(in.rentBasis(), q.getRentBasis()), first(in.rentAmount(), q.getRentAmount()),
                     first(in.hoursIncluded(), q.getHoursIncluded()), first(in.extraHourRate(), q.getExtraHourRate()), first(in.fuelBy(), q.getFuelBy()),
@@ -154,7 +159,9 @@ public class RentalController {
             c.setSiteContact(GensetController.trim(in.siteContact(), 255));
             c.setSitePhone(GensetController.trim(in.sitePhone(), 40));
             c.setNotes(GensetController.trim(in.notes(), 2000));
+            if (in.signedOn() != null) c.setSignedOn(in.signedOn());     // a signed copy that arrives after an overridden dispatch
         }
+        if (c.getSignedOn() != null && c.getSignedOn().isAfter(LocalDate.now().plusDays(1))) throw bad("Signed on date cannot be in the future");
         c.setUpdatedAt(Instant.now());
         audit.log(me, AppModule.RENTALS, "EDIT", "RentalContract", c.getId(), c.getRefNo());
         return detail(repo.save(c), me);

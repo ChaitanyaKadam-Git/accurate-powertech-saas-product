@@ -81,6 +81,20 @@ const KIND: Record<string, string> = { CREATED: 'Created', STAGE: 'Stage', CALL:
           }
           @if (!d.quotations.length) { <p class="muted">No statement yet. "New statement" fills in this customer and links it here.</p> }
         </div>
+
+        @if (auth.can('RENTALS', 'VIEW') && (d.rentals.length || rentable)) {
+          <div class="card">
+            <div class="card-h"><div><h3>Rental contracts ({{ d.rentals.length }})</h3><p>Gensets given on rent for this enquiry.</p></div>
+              @if (rentable && auth.can('RENTALS', 'CREATE')) { <a class="btn" routerLink="/rentals/new" [queryParams]="{ enquiryId: d.enquiry.id, customerId: d.enquiry.customerId }">Create rental contract</a> }</div>
+            @for (r of d.rentals; track r.id) {
+              <div class="list-row">
+                <a [routerLink]="['/rentals', r.id]"><b>{{ r.refNo }}</b></a><span class="badge">{{ r.statusLabel }}</span>
+                <span class="muted small">{{ r.gensetCode || 'Genset not chosen' }}{{ r.startDate ? ' · from ' + (r.startDate | date: 'dd MMM yyyy') : '' }}</span>
+              </div>
+            }
+            @if (!d.rentals.length) { <p class="muted">No rental contract yet.</p> }
+          </div>
+        }
       </div>
 
       <div class="card">
@@ -205,6 +219,8 @@ export class EnquiryDetailComponent implements OnInit {
   lines = LINES; stages = STAGES; sources = SOURCES; lineOf = lineOf;
   flow = STAGES.filter(s => s.key !== 'LOST');
   todayStr = today();
+  /** A rental contract can be started from a genset enquiry once the order is in. */
+  get rentable() { const e = this.d?.enquiry; return !!e && e.businessLine === 'GENSET' && ['ORDER', 'DELIVERED', 'INSTALLED', 'COMMISSIONED'].includes(e.stage || ''); }
   d: EnquiryDetail | null = null;
   owners: { id: number; name: string }[] = [];
   note = { kind: 'CALL', text: '', date: today(), nextFollowUp: '' as string | null };

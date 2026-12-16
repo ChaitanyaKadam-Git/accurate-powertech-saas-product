@@ -821,6 +821,8 @@ check("unknown diesel choice refused", call("POST", "/quotations", PRIYA, {**rq_
 check("negative extra-hour rate refused", call("POST", "/quotations", PRIYA, {**rq_body, "extraHourRate": -1})[0] == 400)
 s, rq2 = call("PUT", f"/quotations/{rq['id']}", PRIYA, {**rq, "rentBasis": "DAY", "rentAmount": 4500, "fuelBy": "OWNER", "rentalQuantity": 2})
 check("rental terms edited", s == 200 and rq2["rentBasis"] == "DAY" and float(rq2["rentAmount"]) == 4500 and rq2["fuelBy"] == "OWNER" and rq2["rentalQuantity"] == 2, (s, rq2))
+lst = {x["id"]: x for x in call("GET", "/quotations", PRIYA)[1]}
+check("statement list marks rental quotations", lst[rq["id"]].get("rental") is True and lst[gq["id"]].get("rental") is False, (lst[rq["id"]], lst[gq["id"]]))
 check("rental quotation cannot become a proforma (409)", call("POST", f"/quotations/{rq['id']}/convert", PRIYA, params={"type": "PROFORMA"})[0] == 409)
 check("rental quotation cannot become an invoice (409)", call("POST", f"/quotations/{rq['id']}/convert", PRIYA, params={"type": "INVOICE"})[0] == 409)
 s, rcl = call("POST", f"/quotations/{rq['id']}/clone", PRIYA)
@@ -916,6 +918,14 @@ s, q3c = rent(ADMIN, {"quotationId": rq["id"]})
 check("a cancelled contract frees its place on the quotation", s == 200)
 call("DELETE", f"/rentals/{q3c['contract']['id']}", ADMIN); call("DELETE", f"/rentals/{q2c['contract']['id']}", ADMIN)
 check("contract from a sale quotation refused (400)", rent(ADMIN, {"quotationId": gq["id"]})[0] == 400)
+# a rental quotation whose client was typed by hand (no saved customer picked)
+s, qn = call("POST", "/quotations", ADMIN, {**rq_body, "customerId": None, "enquiryId": None, "clientName": "metro hospital"})
+s2, cn = rent(ADMIN, {"quotationId": qn["id"]})
+check("quotation without a picked customer: the saved customer of the same name is used", s == 200 and s2 == 200 and cn["contract"]["customerId"] == cmetro["id"], (s, s2, cn))
+if s2 == 200: call("DELETE", f"/rentals/{cn['contract']['id']}", ADMIN)
+s, qu = call("POST", "/quotations", ADMIN, {**rq_body, "customerId": None, "enquiryId": None, "clientName": "Nobody Saved Pvt Ltd"})
+s2, cu = rent(ADMIN, {"quotationId": qu["id"]})
+check("quotation for a client that is not a saved customer: refused with what to do", s == 200 and s2 == 400 and "saved customer" in cu.get("message", ""), (s, s2, cu))
 s, ec = rent(ADMIN, {**rbase, "enquiryId": E1})
 check("contract linked to an enquiry", s == 200 and ec["enquiryRef"]["id"] == E1)
 s, ed = call("GET", f"/enquiries/{E1}", ADMIN)
@@ -1034,6 +1044,10 @@ check("completed dispatch cannot be discarded (409)", call("DELETE", f"/rentals/
 check("terms are locked after dispatch, end date and notes still editable", (lambda r: r[0] == 200 and float(r[1]["contract"]["rentAmount"]) == 90000 and r[1]["contract"]["notes"] == "Extended by a month")(
       call("PUT", f"/rentals/{R1}", ADMIN, {**rbase, "rentAmount": 1, "notes": "Extended by a month", "expectedEndDate": iso(td + _dt.timedelta(days=120))})))
 check("contract on rent cannot be cancelled (409)", call("POST", f"/rentals/{R1}/cancel", ADMIN)[0] == 409)
+yday = iso(td - _dt.timedelta(days=1))
+check("the signed date can still be recorded after dispatch (signed copy arrives late)", (lambda r: r[0] == 200 and r[1]["contract"]["signedOn"] == yday)(
+      call("PUT", f"/rentals/{R1}", ADMIN, {**rbase, "notes": "Extended by a month", "expectedEndDate": iso(td + _dt.timedelta(days=120)), "signedOn": yday})))
+check("signed date in the future refused", call("PUT", f"/rentals/{R1}", ADMIN, {**rbase, "signedOn": iso(td + _dt.timedelta(days=2))})[0] == 400)
 # the ordinary path, by a user with RENTALS:EDIT
 Q1C = q1c["contract"]["id"]
 call("PUT", f"/rentals/{Q1C}", PRIYA, {**rbase, "gensetId": gid["DG-011"], "signedOn": iso(td), "depositRequired": 170000})

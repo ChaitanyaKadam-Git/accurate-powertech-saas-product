@@ -62,6 +62,7 @@ export interface EnquiryDetail {
   enquiry: Enquiry; customer: Customer | null; ownerName: string | null; stageLabel: string; events: EnquiryEvent[];
   quotations: { id: number; docType: string; refNo: string; quoteDate: string; total: number }[];
   photos: EnquiryPhoto[];
+  rentals: { id: number; refNo: string; status: string; statusLabel: string; gensetCode: string | null; startDate: string | null }[];
 }
 export interface EnquiryStats { byStage: Record<string, number>; openValue: number; wonValueThisYear: number; wonThisYear: number; lostThisYear: number; followUps: EnquiryRow[]; }
 export interface CustomerHistory { customer: Customer; enquiryIds: number[]; statements: { id: number; refNo: string; businessLine: string; quoteDate: string; total: number; enquiryId: number | null }[]; }
@@ -78,7 +79,7 @@ export interface Quote {
   coverImageKey: string; signatoryName: string; signatoryTitle: string; signatoryPhone: string; signatoryEmail: string;
   items: Item[];
 }
-export interface Summary { id: number; docType: string; sourceId?: number | null; businessLine: string; enquiryId?: number | null; customerId?: number | null; customerCode?: string | null; refNo: string; clientName: string; projectLocation: string; quoteDate: string; total: number; createdBy: string; }
+export interface Summary { id: number; docType: string; sourceId?: number | null; businessLine: string; enquiryId?: number | null; customerId?: number | null; customerCode?: string | null; refNo: string; clientName: string; projectLocation: string; quoteDate: string; total: number; createdBy: string; rental?: boolean; }
 export interface Section { id: number; sectionKey: string; businessLine?: string; title: string; content: string; }
 export interface Company {
   companyName: string; address: string; logoKey: string | null; coverImageKey: string | null; diagramImageKey: string | null;

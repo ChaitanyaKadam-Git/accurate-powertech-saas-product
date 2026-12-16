@@ -99,7 +99,7 @@ public class HandoverSheetRenderer {
         c.setPadding(8);
         c.setFixedHeight(92);
         c.addElement(para(title, bodyB(9, GREY), 11, 2));
-        c.addElement(para(name, body(10, TEXT), 12, 34));
+        c.addElement(para(name.isBlank() ? "\u00a0" : name, body(10, TEXT), 12, 34));
         c.addElement(para("Signature and date", body(8.5f, GREY), 10, 0));
         return c;
     }

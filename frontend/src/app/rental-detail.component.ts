@@ -49,7 +49,7 @@ const EMPTY: RentalContract = { customerId: null, gensetId: null, siteAddress: '
     @if (f) {
       <div class="card">
         <div class="card-h"><div><h3>Contract terms</h3>
-          <p>@if (locked) { The genset has been dispatched: only the expected return date, site contact and notes can change. } @else { What was agreed with the customer for this genset. }</p></div></div>
+          <p>@if (locked) { The genset has been dispatched: only the expected return date, site contact, signed date and notes can change. } @else { What was agreed with the customer for this genset. }</p></div></div>
         <fieldset class="plain" [disabled]="readOnly">
           <div class="grid">
             @if (isNew) {
@@ -76,7 +76,7 @@ const EMPTY: RentalContract = { customerId: null, gensetId: null, siteAddress: '
             <label>Security deposit required (&#8377;)<input type="number" min="0" [(ngModel)]="f.depositRequired" [disabled]="locked" /></label>
             <label>Transport charge (&#8377;)<input type="number" min="0" [(ngModel)]="f.transportCharge" [disabled]="locked" /></label>
             <label>Operator charge (&#8377;)<input type="number" min="0" [(ngModel)]="f.operatorCharge" [disabled]="locked" /></label>
-            @if (!opening) { <label>Agreement signed on<input type="date" [(ngModel)]="f.signedOn" [disabled]="locked" [max]="todayStr" /><span class="muted small">Needed before dispatch.</span></label> }
+            @if (!opening) { <label>Agreement signed on<input type="date" [(ngModel)]="f.signedOn" [max]="todayStr" />@if (!locked) { <span class="muted small">Needed before dispatch.</span> }</label> }
             @if (opening) { <label><span>Hour meter when it went out <span class="req">*</span></span><input type="number" min="0" step="0.1" [(ngModel)]="f.openingHourMeter" /></label> }
             <label class="wide">Notes<textarea rows="2" [(ngModel)]="f.notes"></textarea></label>
           </div>
