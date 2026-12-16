@@ -78,6 +78,12 @@ public class RentalController {
         return out;
     }
 
+    /** Gensets that can be put on a contract now. Here so that rental staff need no right on the fleet register to pick one. */
+    @GetMapping("/gensets") @Requires(module = AppModule.RENTALS, right = Right.VIEW)
+    public List<GensetUnit> freeGensets(@AuthenticationPrincipal AuthUser me) {
+        return gensets.findByTenantIdOrderByCodeAsc(me.tenantId()).stream().filter(g -> g.isActive() && g.statusValue() == GensetStatus.AVAILABLE).toList();
+    }
+
     @GetMapping("/{id}") @Requires(module = AppModule.RENTALS, right = Right.VIEW)
     public Detail get(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return detail(service.find(id, me), me); }
 

@@ -3,11 +3,10 @@ import { DatePipe, DecimalPipe } from '@angular/common';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { Api, GENSET_STATUSES, GensetDetail } from './api';
 import { AuthService } from './auth';
-import { IconComponent } from './icon.component';
 
 /** One genset: its details, where it is now, and the rental contracts it has served. */
 @Component({
-    imports: [DecimalPipe, DatePipe, IconComponent, RouterLink],
+    imports: [DecimalPipe, DatePipe, RouterLink],
     template: `
     <p><a routerLink="/fleet">&larr; Genset fleet</a></p>
     @if (error) { <p class="error">{{ error }}</p> }

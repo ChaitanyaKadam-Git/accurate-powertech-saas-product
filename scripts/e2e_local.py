@@ -1107,6 +1107,10 @@ s, d = dep(ADMIN, o["contract"]["id"], {"type": "RECEIVED", "amount": 30000, "da
 check("deposit already held is entered with its real date", s == 200 and d["deposits"][0]["entryDate"] == iso(td - _dt.timedelta(days=60)))
 s, cnt = call("GET", "/gensets/counts", ADMIN)
 check("fleet counts follow the contracts", s == 200 and cnt["ON_RENT"] == 2 and cnt["RESERVED"] == 0, cnt)
+s, free = call("GET", "/rentals/gensets", AMIT)
+check("rental user without fleet rights still gets the free gensets to pick from", call("GET", "/gensets", AMIT)[0] == 403 and s == 200
+      and {g["code"] for g in free} >= {"DG-010"} and all(g["status"] == "AVAILABLE" for g in free) and "DG-011" not in {g["code"] for g in free}, (s, free))
+check("free gensets list needs a rental right", call("GET", "/rentals/gensets", SNEHA)[0] == 403)
 s, a = call("GET", "/admin/activity/audit", ADMIN, params={"module": "RENTALS", "size": 300})
 acts = {x["action"] for x in a["items"]} if s == 200 else set()
 check("dispatch, return, correction, override, opening and close are in the activity log", {"DISPATCH", "RETURN", "CORRECT", "OVERRIDE", "OPENING", "CLOSE"} <= acts
