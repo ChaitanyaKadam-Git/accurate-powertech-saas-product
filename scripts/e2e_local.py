@@ -840,6 +840,114 @@ check("sale quotation still converts to a proforma", s == 200 and opi["docType"]
 check("sale quotation still prints", call("GET", f"/quotations/{gq['id']}/pdf", ADMIN, raw=True)[1][:4] == b"%PDF")
 call("DELETE", f"/quotations/{opi['id']}", ADMIN)
 
+print("\n== Rental contracts")
+import threading
+rent = lambda token, body: call("POST", "/rentals", token, body)
+gid = {g["code"]: g["id"] for g in call("GET", "/gensets", ADMIN)[1]}
+gstat = lambda code: call("GET", f"/gensets/{gid[code]}", ADMIN)[1]["genset"]["status"]
+rbase = {"customerId": cmetro["id"], "siteAddress": "Metro Hospital, Kothrud, Pune", "siteContact": "Mr. Kale", "sitePhone": "9822334455",
+         "startDate": iso(td), "expectedEndDate": iso(td + _dt.timedelta(days=90)), "rentBasis": "MONTH", "rentAmount": 85000, "hoursIncluded": 300,
+         "extraHourRate": 250, "fuelBy": "CUSTOMER", "depositRequired": 100000, "transportCharge": 12000}
+check("no RENTALS right: list refused (403)", call("GET", "/rentals", SNEHA)[0] == 403)
+check("no RENTALS right: create refused (403)", rent(SNEHA, rbase)[0] == 403)
+s, r1 = rent(ADMIN, rbase)
+R1 = r1["contract"]["id"] if s == 200 else None
+check("draft contract created with RNT number", s == 200 and r1["contract"]["refNo"] == f"RNT/{td.year}/1" and r1["contract"]["status"] == "DRAFT"
+      and r1["customer"]["name"] == "Metro Hospital" and r1["genset"] is None and set(r1["actions"]) == {"CONFIRM", "CANCEL"} and float(r1["depositHeld"]) == 0, (s, r1))
+check("customer is required", rent(ADMIN, {**rbase, "customerId": None})[0] == 400)
+check("rent amount is required", rent(ADMIN, {**rbase, "rentAmount": None})[0] == 400)
+check("unknown rent basis refused", rent(ADMIN, {**rbase, "rentBasis": "YEAR"})[0] == 400)
+check("negative deposit refused", rent(ADMIN, {**rbase, "depositRequired": -1})[0] == 400)
+check("end date before start date refused", rent(ADMIN, {**rbase, "expectedEndDate": iso(td - _dt.timedelta(days=1))})[0] == 400)
+check("customer of another company refused (404)", rent(OTHER_T, rbase)[0] == 404)
+og = call("GET", "/gensets", OTHER_T)[1][0]["id"]
+check("genset of another company refused (404)", rent(ADMIN, {**rbase, "gensetId": og})[0] == 404)
+check("quotation of another company refused (404)", rent(OTHER_T, {"quotationId": rq["id"]})[0] == 404)
+check("another company cannot open our contract (404)", call("GET", f"/rentals/{R1}", OTHER_T)[0] == 404)
+check("another company cannot confirm our contract (404)", call("POST", f"/rentals/{R1}/confirm", OTHER_T)[0] == 404)
+check("confirm without a genset refused (409)", call("POST", f"/rentals/{R1}/confirm", ADMIN)[0] == 409)
+s, r1 = call("PUT", f"/rentals/{R1}", ADMIN, {**rbase, "gensetId": gid["DG-011"]})
+check("genset chosen on the draft, still not held", s == 200 and r1["genset"]["code"] == "DG-011" and gstat("DG-011") == "AVAILABLE", (s, r1))
+s, r1 = call("POST", f"/rentals/{R1}/confirm", ADMIN)
+check("confirm reserves the genset", s == 200 and r1["contract"]["status"] == "CONFIRMED" and gstat("DG-011") == "RESERVED" and set(r1["actions"]) == {"SWAP", "CANCEL", "DISPATCH"}, (s, r1))
+check("reserved genset cannot be changed by hand (409)", call("POST", f"/gensets/{gid['DG-011']}/status", ADMIN, {"status": "IN_SERVICE"})[0] == 409)
+check("reserved genset cannot be deleted (409)", call("DELETE", f"/gensets/{gid['DG-011']}", ADMIN)[0] == 409)
+s, r2 = rent(ADMIN, {**rbase, "gensetId": gid["DG-011"]})
+R2 = r2["contract"]["id"]
+s, x = call("POST", f"/rentals/{R2}/confirm", ADMIN)
+check("second contract cannot reserve the same genset (409)", s == 409 and "reserved" in x.get("message", "").lower(), (s, x))
+call("POST", f"/gensets/{gid['DG-012']}/status", ADMIN, {"status": "BREAKDOWN"})
+s, _ = call("PUT", f"/rentals/{R2}", ADMIN, {**rbase, "gensetId": gid["DG-012"]})
+check("a genset in breakdown cannot be reserved (409)", call("POST", f"/rentals/{R2}/confirm", ADMIN)[0] == 409)
+call("POST", f"/gensets/{gid['DG-012']}/status", ADMIN, {"status": "AVAILABLE"})
+s, r1 = call("POST", f"/rentals/{R1}/swap", ADMIN, {"gensetId": gid["DG-010"]})
+check("swap moves the reservation", s == 200 and r1["genset"]["code"] == "DG-010" and gstat("DG-010") == "RESERVED" and gstat("DG-011") == "AVAILABLE", (s, r1))
+check("swap to a genset that is not free refused (409)", call("POST", f"/rentals/{R1}/swap", ADMIN, {"gensetId": gid["DG-010"]})[0] == 409)
+check("swap on a draft refused (409)", call("POST", f"/rentals/{R2}/swap", ADMIN, {"gensetId": gid["DG-011"]})[0] == 409)
+s, _ = call("PUT", f"/rentals/{R1}", ADMIN, {**rbase, "gensetId": gid["DG-011"], "rentAmount": 90000})
+s, r1 = call("GET", f"/rentals/{R1}", ADMIN)
+check("editing a confirmed contract changes terms, not the genset", float(r1["contract"]["rentAmount"]) == 90000 and r1["genset"]["code"] == "DG-010")
+# two people reserve the last free 125 kVA at the same moment
+ra = rent(ADMIN, {**rbase, "gensetId": gid["DG-011"]})[1]["contract"]["id"]
+rb = rent(ADMIN, {**rbase, "gensetId": gid["DG-011"]})[1]["contract"]["id"]
+got = []
+ts = [threading.Thread(target=lambda i=i: got.append(call("POST", f"/rentals/{i}/confirm", ADMIN)[0])) for i in (ra, rb)]
+[t.start() for t in ts]; [t.join() for t in ts]
+check("two confirms at once for one genset: one wins, one gets 409", sorted(got) == [200, 409] and gstat("DG-011") == "RESERVED", got)
+loser = ra if call("GET", f"/rentals/{ra}", ADMIN)[1]["contract"]["status"] == "DRAFT" else rb
+winner = rb if loser == ra else ra
+s, c = call("POST", f"/rentals/{winner}/cancel", ADMIN)
+check("cancel releases the genset", s == 200 and c["contract"]["status"] == "CANCELLED" and gstat("DG-011") == "AVAILABLE" and c["actions"] == [])
+check("cancelled contract cannot be confirmed again (409)", call("POST", f"/rentals/{winner}/confirm", ADMIN)[0] == 409)
+check("close before return refused (409)", call("POST", f"/rentals/{R1}/close", ADMIN)[0] == 409)
+check("confirmed contract cannot be deleted (409)", call("DELETE", f"/rentals/{R1}", ADMIN)[0] == 409)
+check("draft and cancelled contracts can be deleted", call("DELETE", f"/rentals/{loser}", ADMIN)[0] == 200 and call("DELETE", f"/rentals/{winner}", ADMIN)[0] == 200
+      and call("DELETE", f"/rentals/{R2}", ADMIN)[0] == 200)
+# from a rental quotation (2 gensets quoted)
+s, q1c = rent(ADMIN, {"quotationId": rq["id"], "startDate": iso(td)})
+check("contract from a rental quotation copies its terms", s == 200 and float(q1c["contract"]["rentAmount"]) == 85000 and q1c["contract"]["rentBasis"] == "MONTH"
+      and float(q1c["contract"]["depositRequired"]) == 170000 and float(q1c["contract"]["hoursIncluded"]) == 300 and q1c["contract"]["customerId"] == cmetro["id"]
+      and q1c["quotationRef"]["refNo"] == rq["refNo"], (s, q1c))
+s, q2c = rent(ADMIN, {"quotationId": rq["id"]})
+s3, q3c = rent(ADMIN, {"quotationId": rq["id"]})
+check("one contract per genset quoted: third refused (409)", s == 200 and s3 == 409, (s, s3, q3c))
+call("POST", f"/rentals/{q2c['contract']['id']}/cancel", ADMIN)
+s, q3c = rent(ADMIN, {"quotationId": rq["id"]})
+check("a cancelled contract frees its place on the quotation", s == 200)
+call("DELETE", f"/rentals/{q3c['contract']['id']}", ADMIN); call("DELETE", f"/rentals/{q2c['contract']['id']}", ADMIN)
+check("contract from a sale quotation refused (400)", rent(ADMIN, {"quotationId": gq["id"]})[0] == 400)
+s, ec = rent(ADMIN, {**rbase, "enquiryId": E1})
+check("contract linked to an enquiry", s == 200 and ec["enquiryRef"]["id"] == E1)
+s, ed = call("GET", f"/enquiries/{E1}", ADMIN)
+check("enquiry lists its rental contracts", s == 200 and [x["refNo"] for x in ed["rentals"]] == [ec["contract"]["refNo"]], ed.get("rentals") if s == 200 else s)
+check("enquiry of another customer refused (400)", rent(ADMIN, {**rbase, "enquiryId": E2})[0] == 400)
+call("DELETE", f"/rentals/{ec['contract']['id']}", ADMIN)
+check("someone without rental rights does not see contracts on the enquiry", call("GET", f"/enquiries/{E1}", AMIT)[1]["rentals"] == [])
+# visibility and rights
+grant("amit@accuratepowertech.local", ["RENTALS:VIEW"])
+s, lst = call("GET", "/rentals", AMIT)
+check("own-only role with RENTALS:VIEW sees every contract", s == 200 and {x["refNo"] for x in lst} >= {r1["contract"]["refNo"], q1c["contract"]["refNo"]} and call("GET", f"/rentals/{R1}", AMIT)[0] == 200, (s, lst))
+check("RENTALS:VIEW alone cannot create, edit or confirm", rent(AMIT, rbase)[0] == 403 and call("PUT", f"/rentals/{R1}", AMIT, rbase)[0] == 403
+      and call("POST", f"/rentals/{R1}/cancel", AMIT)[0] == 403)
+s, lst = call("GET", "/rentals", ADMIN, params={"status": "CONFIRMED", "q": "dg-010"})
+check("list filters by status and text; row carries customer and genset", s == 200 and [x["refNo"] for x in lst] == [r1["contract"]["refNo"]]
+      and lst[0]["customerName"] == "Metro Hospital" and lst[0]["gensetCode"] == "DG-010" and float(lst[0]["kva"]) == 62.5 and lst[0]["statusLabel"] == "Confirmed", lst)
+s, gd = call("GET", f"/gensets/{gid['DG-010']}", ADMIN)
+check("genset detail shows the contract holding it", s == 200 and gd["currentContract"]["refNo"] == r1["contract"]["refNo"] and gd["currentContract"]["customerName"] == "Metro Hospital", gd)
+conly = call("POST", "/customers", PRIYA, {"name": "Rental Only Constructions", "city": "Wakad"})[1]
+s, oc = rent(ADMIN, {**rbase, "customerId": conly["id"]})
+check("customer with rental contracts cannot be deleted (409)", s == 200 and call("DELETE", f"/customers/{conly['id']}", PRIYA)[0] == 409)
+check("customer can be deleted once its contract is gone", call("DELETE", f"/rentals/{oc['contract']['id']}", ADMIN)[0] == 200 and call("DELETE", f"/customers/{conly['id']}", PRIYA)[0] == 200)
+pic1 = lambda: {"file": ("signed.png", png((200, 200, 200)), "image/png")}
+s, r1 = call("POST", f"/rentals/{R1}/photos", ADMIN, files=pic1())
+check("signed-copy page uploaded", s == 200 and len(r1["photos"]) == 1 and call("GET", "/files", ADMIN, params={"key": r1["photos"][0]["imageKey"]}, raw=True)[0] == 200)
+check("signed-copy page: not a picture refused", call("POST", f"/rentals/{R1}/photos", ADMIN, files={"file": ("a.txt", b"hello", "text/plain")})[0] == 400)
+s, r1 = call("DELETE", f"/rentals/{R1}/photos/{r1['photos'][0]['id']}", ADMIN)
+check("signed-copy page removed", s == 200 and r1["photos"] == [])
+s, a = call("GET", "/admin/activity/audit", ADMIN, params={"module": "RENTALS", "size": 200})
+acts = {x["action"] for x in a["items"]} if s == 200 else set()
+check("rental actions are in the activity log", {"CREATE", "CONFIRM", "SWAP", "CANCEL", "DELETE", "EDIT"} <= acts, acts)
+
 # ---------------------------------------------------------------- 12. other company is isolated
 print("\n== Tenant isolation")
 s, r = call("POST", "/auth/register", body={"email": "owner@othersolar.local", "password": "Other@2026x", "companyName": "Other Solar"})

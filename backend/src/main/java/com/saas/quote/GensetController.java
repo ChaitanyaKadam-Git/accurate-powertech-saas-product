@@ -26,11 +26,15 @@ public class GensetController {
     private final ProductRepo products;
     private final AuditService audit;
     private final GensetImportService importer;
+    private final RentalContractRepo rentals;
+    private final CustomerRepo customers;
 
     record Save(String code, String serialNo, String make, String model, BigDecimal kva, String phase, BigDecimal tankLitres,
                 Integer yearOfManufacture, String location, Long productId, String notes, Boolean active) {}
     record StatusChange(String status) {}
-    record Detail(GensetUnit genset, Object currentContract, List<Object> pastContracts) {}
+    record ContractRef(Long id, String refNo, String status, String statusLabel, String customerName, java.time.LocalDate startDate,
+                       java.time.LocalDate expectedEndDate) {}
+    record Detail(GensetUnit genset, ContractRef currentContract, List<ContractRef> pastContracts) {}
 
     @GetMapping @Requires(module = AppModule.FLEET, right = Right.VIEW)
     public List<GensetUnit> list(@AuthenticationPrincipal AuthUser me, @RequestParam(required = false) String status,
@@ -54,7 +58,16 @@ public class GensetController {
 
     @GetMapping("/{id}") @Requires(module = AppModule.FLEET, right = Right.VIEW)
     public Detail one(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
-        return new Detail(find(id, me), null, List.of());
+        GensetUnit g = find(id, me);
+        if (!me.can(AppModule.RENTALS, Right.VIEW)) return new Detail(g, null, List.of());   // contracts are for people who may see rentals
+        ContractRef current = null;
+        List<ContractRef> past = new ArrayList<>();
+        for (RentalContract c : rentals.findByTenantIdAndGensetIdOrderByIdDesc(me.tenantId(), g.getId())) {
+            ContractRef ref = new ContractRef(c.getId(), c.getRefNo(), c.getStatus(), c.statusValue().label,
+                    customers.findByIdAndTenantId(c.getCustomerId(), me.tenantId()).map(Customer::getName).orElse(""), c.getStartDate(), c.getExpectedEndDate());
+            if (c.statusValue().holdsGenset() && current == null) current = ref; else past.add(ref);
+        }
+        return new Detail(g, current, past);
     }
 
     @PostMapping @Requires(module = AppModule.FLEET, right = Right.CREATE)
@@ -97,6 +110,8 @@ public class GensetController {
     public void delete(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
         GensetUnit g = find(id, me);
         if (!g.statusValue().manual()) throw conflict(g.getCode() + " is held by a rental contract and cannot be deleted.");
+        if (rentals.existsByTenantIdAndGensetId(me.tenantId(), g.getId()))
+            throw conflict(g.getCode() + " appears on rental contracts and cannot be deleted. Mark it inactive instead.");
         audit.log(me, AppModule.FLEET, "DELETE", "Genset", g.getId(), describe(g));
         repo.delete(g);
     }

@@ -1,0 +1,257 @@
+package com.saas.quote;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.*;
+
+/**
+ * Workspace > Rental contracts. Uses the RENTALS rights. Unlike quotations and enquiries there is no "own only" view:
+ * whoever may view rentals sees every contract of the company, so yard and accounts staff can record dispatch, return and
+ * deposit without a role that opens all sales data.
+ */
+@RestController @RequestMapping("/api/rentals") @RequiredArgsConstructor @Transactional
+public class RentalController {
+    static final int MAX_SIGNED_PAGES = 20;
+
+    private final RentalContractRepo repo;
+    private final RentalService service;
+    private final RentalContractPhotoRepo photos;
+    private final RentalDepositEntryRepo deposits;
+    private final GensetRepo gensets;
+    private final CustomerRepo customers;
+    private final QuotationRepo quotations;
+    private final EnquiryRepo enquiries;
+    private final StorageService storage;
+    private final AuditService audit;
+    private final NumberingLock numbering;
+
+    record Save(Long customerId, Long enquiryId, Long quotationId, Long gensetId, String siteAddress, String siteContact, String sitePhone,
+                LocalDate startDate, LocalDate expectedEndDate, String rentBasis, BigDecimal rentAmount, BigDecimal hoursIncluded,
+                BigDecimal extraHourRate, String fuelBy, BigDecimal depositRequired, BigDecimal transportCharge, BigDecimal operatorCharge,
+                LocalDate signedOn, String notes) {}
+    record Swap(Long gensetId) {}
+    record Row(Long id, String refNo, String status, String statusLabel, Long customerId, String customerName, Long gensetId, String gensetCode,
+               BigDecimal kva, LocalDate startDate, LocalDate expectedEndDate, String rentBasis, BigDecimal rentAmount, BigDecimal depositRequired,
+               BigDecimal depositHeld) {}
+    record Ref(Long id, String refNo) {}
+    record Detail(RentalContract contract, Customer customer, GensetUnit genset, String statusLabel, BigDecimal depositHeld,
+                  List<RentalDepositEntry> deposits, Object dispatch, Object returned, List<RentalContractPhoto> photos, Ref quotationRef,
+                  Ref enquiryRef, List<String> actions) {}
+
+    // ------------------------------------------------------------------ read
+    @GetMapping @Requires(module = AppModule.RENTALS, right = Right.VIEW)
+    public List<Row> list(@AuthenticationPrincipal AuthUser me, @RequestParam(required = false) String status, @RequestParam(required = false) String q) {
+        RentalStatus st = status == null || status.isBlank() ? null : RentalStatus.of(status);
+        if (status != null && !status.isBlank() && st == null) throw bad("Unknown status: " + status);
+        Map<Long, Customer> cust = new HashMap<>();
+        for (Customer c : customers.findByTenantIdOrderByNameAsc(me.tenantId())) cust.put(c.getId(), c);
+        Map<Long, GensetUnit> fleet = new HashMap<>();
+        for (GensetUnit g : gensets.findByTenantIdOrderByCodeAsc(me.tenantId())) fleet.put(g.getId(), g);
+        String needle = q == null ? "" : q.trim().toLowerCase();
+        List<Row> out = new ArrayList<>();
+        for (RentalContract c : repo.findByTenantIdOrderByIdDesc(me.tenantId())) {
+            if (st != null && c.statusValue() != st) continue;
+            Customer cu = cust.get(c.getCustomerId());
+            GensetUnit g = c.getGensetId() == null ? null : fleet.get(c.getGensetId());
+            String hay = (c.getRefNo() + " " + (cu == null ? "" : cu.getName()) + " " + (g == null ? "" : g.getCode())).toLowerCase();
+            if (!needle.isEmpty() && !hay.contains(needle)) continue;
+            out.add(new Row(c.getId(), c.getRefNo(), c.getStatus(), c.statusValue().label, c.getCustomerId(), cu == null ? "" : cu.getName(),
+                    c.getGensetId(), g == null ? null : g.getCode(), g == null ? null : g.getKva(), c.getStartDate(), c.getExpectedEndDate(),
+                    c.getRentBasis(), c.getRentAmount(), c.getDepositRequired(), service.depositHeld(c.getId())));
+        }
+        return out;
+    }
+
+    @GetMapping("/{id}") @Requires(module = AppModule.RENTALS, right = Right.VIEW)
+    public Detail get(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return detail(service.find(id, me), me); }
+
+    // ------------------------------------------------------------------ write
+    @PostMapping @Requires(module = AppModule.RENTALS, right = Right.CREATE)
+    public Detail create(@AuthenticationPrincipal AuthUser me, @RequestBody Save body) {
+        numbering.lock(me.tenantId(), NumberingLock.RENTALS);      // also makes "one contract per genset quoted" safe against two creates at once
+        Save in = body;
+        Quotation q = null;
+        if (in.quotationId() != null) {
+            q = quotations.findByIdAndOwnerId(in.quotationId(), me.tenantId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Quotation not found"));
+            if (!q.isRental()) throw bad(q.getRefNo() + " is not a rental quotation");
+            int allowed = q.getRentalQuantity() == null ? 1 : q.getRentalQuantity();
+            long made = repo.findByTenantIdAndQuotationId(me.tenantId(), q.getId()).stream().filter(c -> c.statusValue() != RentalStatus.CANCELLED).count();
+            if (made >= allowed) throw RentalService.conflict(q.getRefNo() + " quotes " + allowed + " genset(s) and already has " + made + " rental contract(s).");
+            in = new Save(first(in.customerId(), q.getCustomerId()), first(in.enquiryId(), q.getEnquiryId()), q.getId(), in.gensetId(),
+                    first(in.siteAddress(), q.getProjectLocation()), first(in.siteContact(), q.getContactPerson()), first(in.sitePhone(), q.getPhone()),
+                    in.startDate(), in.expectedEndDate(), first(in.rentBasis(), q.getRentBasis()), first(in.rentAmount(), q.getRentAmount()),
+                    first(in.hoursIncluded(), q.getHoursIncluded()), first(in.extraHourRate(), q.getExtraHourRate()), first(in.fuelBy(), q.getFuelBy()),
+                    first(in.depositRequired(), q.getDepositAmount()), in.transportCharge(), in.operatorCharge(), in.signedOn(), in.notes());
+        }
+        RentalContract c = new RentalContract();
+        c.setTenantId(me.tenantId());
+        c.setCreatedBy(me.userId());
+        c.setOwnerId(me.userId());
+        c.setCreatedAt(Instant.now());
+        c.setQuotationId(q == null ? null : q.getId());
+        applyParties(c, in, me);
+        applyTerms(c, in);
+        c.setGensetId(genset(in.gensetId(), me));
+        c.setRefNo(nextRef(me.tenantId()));
+        RentalContract saved = repo.save(c);
+        audit.log(me, AppModule.RENTALS, "CREATE", "RentalContract", saved.getId(), saved.getRefNo() + (q == null ? "" : " from " + q.getRefNo()));
+        return detail(saved, me);
+    }
+
+    /** Terms can change until dispatch; afterwards only the expected end date, the site contact and the notes. */
+    @PutMapping("/{id}") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
+    public Detail update(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody Save in) {
+        RentalContract c = service.find(id, me);
+        RentalStatus st = c.statusValue();
+        if (st == RentalStatus.CLOSED || st == RentalStatus.CANCELLED) throw RentalService.conflict("A " + st.label.toLowerCase() + " contract cannot be changed.");
+        if (st.beforeDispatch()) {
+            applyParties(c, in, me);
+            applyTerms(c, in);
+            if (st == RentalStatus.DRAFT) c.setGensetId(genset(in.gensetId(), me));   // once confirmed, the genset changes only by swap
+        } else {
+            if (in.expectedEndDate() != null && c.getStartDate() != null && in.expectedEndDate().isBefore(c.getStartDate())) throw bad("Expected end date is before the start date");
+            c.setExpectedEndDate(in.expectedEndDate());
+            c.setSiteContact(GensetController.trim(in.siteContact(), 255));
+            c.setSitePhone(GensetController.trim(in.sitePhone(), 40));
+            c.setNotes(GensetController.trim(in.notes(), 2000));
+        }
+        c.setUpdatedAt(Instant.now());
+        audit.log(me, AppModule.RENTALS, "EDIT", "RentalContract", c.getId(), c.getRefNo());
+        return detail(repo.save(c), me);
+    }
+
+    @PostMapping("/{id}/confirm") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
+    public Detail confirm(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return detail(service.confirm(me, id), me); }
+
+    @PostMapping("/{id}/swap") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
+    public Detail swap(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody Swap in) { return detail(service.swapGenset(me, id, in.gensetId()), me); }
+
+    @PostMapping("/{id}/cancel") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
+    public Detail cancel(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return detail(service.cancel(me, id), me); }
+
+    @PostMapping("/{id}/close") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
+    public Detail close(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return detail(service.close(me, id), me); }
+
+    @DeleteMapping("/{id}") @Requires(module = AppModule.RENTALS, right = Right.DELETE)
+    public void delete(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
+        RentalContract c = service.find(id, me);
+        RentalStatus st = c.statusValue();
+        if (st != RentalStatus.DRAFT && st != RentalStatus.CANCELLED) throw RentalService.conflict("Only a draft or cancelled contract can be deleted.");
+        if (service.depositHeld(c.getId()).signum() != 0) throw RentalService.conflict("Deposit is still held on this contract. Refund it first.");
+        for (RentalContractPhoto p : photos.findByContractIdOrderByIdAsc(c.getId())) { photos.delete(p); removeFile(p.getImageKey()); }
+        deposits.deleteAll(deposits.findByContractIdOrderByIdAsc(c.getId()));
+        audit.log(me, AppModule.RENTALS, "DELETE", "RentalContract", c.getId(), c.getRefNo());
+        repo.delete(c);
+    }
+
+    // ------------------------------------------------------------------ pages of the signed agreement
+    @PostMapping(value = "/{id}/photos", consumes = MediaType.MULTIPART_FORM_DATA_VALUE) @Requires(module = AppModule.RENTALS, right = Right.EDIT)
+    public Detail addPhoto(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestParam("file") MultipartFile file) throws IOException {
+        RentalContract c = service.find(id, me);
+        if (photos.countByContractId(c.getId()) >= MAX_SIGNED_PAGES) throw bad("A contract can have at most " + MAX_SIGNED_PAGES + " pages of the signed copy");
+        RentalContractPhoto p = new RentalContractPhoto();
+        p.setContractId(c.getId());
+        p.setImageKey(storage.save(me.tenantId(), file, 1600));
+        p.setUserId(me.userId()); p.setUserName(me.name()); p.setAt(Instant.now());
+        photos.save(p);
+        audit.log(me, AppModule.RENTALS, "PHOTO", "RentalContract", c.getId(), c.getRefNo() + ": signed copy page added");
+        return detail(c, me);
+    }
+
+    @DeleteMapping("/{id}/photos/{photoId}") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
+    public Detail deletePhoto(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @PathVariable Long photoId) {
+        RentalContract c = service.find(id, me);
+        RentalContractPhoto p = photos.findByIdAndContractId(photoId, c.getId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Photo not found"));
+        photos.delete(p);
+        removeFile(p.getImageKey());
+        audit.log(me, AppModule.RENTALS, "PHOTO", "RentalContract", c.getId(), c.getRefNo() + ": signed copy page removed");
+        return detail(c, me);
+    }
+
+    // ------------------------------------------------------------------ helpers
+    Detail detail(RentalContract c, AuthUser me) {
+        Customer cu = customers.findByIdAndTenantId(c.getCustomerId(), me.tenantId()).orElse(null);
+        GensetUnit g = c.getGensetId() == null ? null : gensets.findByIdAndTenantId(c.getGensetId(), me.tenantId()).orElse(null);
+        Ref qr = c.getQuotationId() == null ? null : quotations.findByIdAndOwnerId(c.getQuotationId(), me.tenantId()).map(x -> new Ref(x.getId(), x.getRefNo())).orElse(null);
+        Ref er = c.getEnquiryId() == null ? null : enquiries.findByIdAndTenantId(c.getEnquiryId(), me.tenantId()).map(x -> new Ref(x.getId(), x.getRefNo())).orElse(null);
+        return new Detail(c, cu, g, c.statusValue().label, service.depositHeld(c.getId()), deposits.findByContractIdOrderByIdAsc(c.getId()),
+                null, null, photos.findByContractIdOrderByIdAsc(c.getId()), qr, er, actions(c));
+    }
+
+    /** What can be done to the contract in its current status (the screen shows exactly these buttons). */
+    static List<String> actions(RentalContract c) {
+        return switch (c.statusValue()) {
+            case DRAFT -> List.of("CONFIRM", "CANCEL");
+            case CONFIRMED -> List.of("SWAP", "CANCEL", "DISPATCH");
+            case ON_RENT -> List.of("RETURN");
+            case RETURNED -> List.of("CLOSE");
+            default -> List.of();
+        };
+    }
+
+    private void applyParties(RentalContract c, Save in, AuthUser me) {
+        if (in.customerId() == null) throw bad("Customer is required");
+        Customer cu = customers.findByIdAndTenantId(in.customerId(), me.tenantId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Customer not found"));
+        c.setCustomerId(cu.getId());
+        if (in.enquiryId() == null) c.setEnquiryId(null);
+        else {
+            Enquiry e = enquiries.findByIdAndTenantId(in.enquiryId(), me.tenantId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Enquiry not found"));
+            if (!e.getCustomerId().equals(cu.getId())) throw bad("Enquiry " + e.getRefNo() + " belongs to another customer");
+            c.setEnquiryId(e.getId());
+        }
+        c.setSiteAddress(GensetController.trim(in.siteAddress(), 600));
+        c.setSiteContact(GensetController.trim(in.siteContact(), 255));
+        c.setSitePhone(GensetController.trim(in.sitePhone(), 40));
+        c.setNotes(GensetController.trim(in.notes(), 2000));
+    }
+
+    private static void applyTerms(RentalContract c, Save in) {
+        String basis = in.rentBasis() == null || in.rentBasis().isBlank() ? "MONTH" : in.rentBasis().trim().toUpperCase();
+        if (!QuotationController.RENT_BASES.contains(basis)) throw bad("Rent is charged per MONTH or per DAY");
+        String fuel = in.fuelBy() == null || in.fuelBy().isBlank() ? "CUSTOMER" : in.fuelBy().trim().toUpperCase();
+        if (!QuotationController.FUEL_BY.contains(fuel)) throw bad("Diesel is supplied by CUSTOMER or OWNER");
+        if (in.rentAmount() == null || in.rentAmount().signum() <= 0) throw bad("Rent amount is required");
+        BigDecimal deposit = in.depositRequired() == null ? BigDecimal.ZERO : in.depositRequired();
+        for (BigDecimal v : new BigDecimal[]{deposit, in.hoursIncluded(), in.extraHourRate(), in.transportCharge(), in.operatorCharge()})
+            if (v != null && v.signum() < 0) throw bad("Amounts and hours cannot be negative");
+        if (in.startDate() != null && in.expectedEndDate() != null && in.expectedEndDate().isBefore(in.startDate())) throw bad("Expected end date is before the start date");
+        c.setRentBasis(basis); c.setRentAmount(in.rentAmount()); c.setHoursIncluded(in.hoursIncluded()); c.setExtraHourRate(in.extraHourRate());
+        c.setFuelBy(fuel); c.setDepositRequired(deposit); c.setTransportCharge(in.transportCharge()); c.setOperatorCharge(in.operatorCharge());
+        c.setStartDate(in.startDate()); c.setExpectedEndDate(in.expectedEndDate()); c.setSignedOn(in.signedOn());
+    }
+
+    /** The genset picked on a draft: must be this company's and active. It is not held until the contract is confirmed. */
+    private Long genset(Long gensetId, AuthUser me) {
+        if (gensetId == null) return null;
+        GensetUnit g = gensets.findByIdAndTenantId(gensetId, me.tenantId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Genset not found"));
+        if (!g.isActive()) throw bad(g.getCode() + " is inactive");
+        return g.getId();
+    }
+
+    /** RNT/<year>/<n>: one more than the highest number used this year. The caller holds the numbering lock. */
+    private String nextRef(Long tenantId) {
+        String prefix = "RNT/" + LocalDate.now().getYear() + "/";
+        int max = 0;
+        for (String r : repo.findRefNos(tenantId, prefix + "%")) {
+            try { max = Math.max(max, Integer.parseInt(r.substring(prefix.length()).trim())); } catch (NumberFormatException ignored) { }
+        }
+        return prefix + (max + 1);
+    }
+
+    private void removeFile(String key) {
+        try { storage.delete(key); } catch (IOException | RuntimeException ignored) { }
+    }
+
+    private static <T> T first(T a, T b) { return a != null && !(a instanceof String s && s.isBlank()) ? a : b; }
+    private static ResponseStatusException bad(String m) { return new ResponseStatusException(HttpStatus.BAD_REQUEST, m); }
+}

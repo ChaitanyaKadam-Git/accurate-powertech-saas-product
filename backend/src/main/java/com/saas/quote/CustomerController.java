@@ -16,6 +16,7 @@ public class CustomerController {
     private final CustomerRepo repo;
     private final AuditService audit;
     private final EnquiryRepo enquiries;
+    private final RentalContractRepo rentals;
     private final QuotationRepo quotations;
 
     static final Pattern EMAIL = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
@@ -61,6 +62,8 @@ public class CustomerController {
         Customer c = find(id, me);
         if (enquiries.existsByTenantIdAndCustomerId(me.tenantId(), c.getId()))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "\"" + c.getName() + "\" has enquiries. Delete or move those first.");
+        if (rentals.existsByTenantIdAndCustomerId(me.tenantId(), c.getId()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "\"" + c.getName() + "\" has rental contracts. Delete those first.");
         audit.log(me, AppModule.CUSTOMERS, "DELETE", "Customer", c.getId(), c.getName());
         repo.delete(c);
     }
