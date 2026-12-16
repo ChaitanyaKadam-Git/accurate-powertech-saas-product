@@ -17,6 +17,7 @@ import java.time.Instant;
 public class RentalService {
     private final RentalContractRepo contracts;
     private final GensetRepo gensets;
+    private final RentalDepositEntryRepo deposits;
     private final AuditService audit;
 
     public RentalContract find(Long id, AuthUser me) {
@@ -78,8 +79,19 @@ public class RentalService {
         return c;
     }
 
-    /** Deposit money still held on the contract. */
-    public BigDecimal depositHeld(Long contractId) { return BigDecimal.ZERO; }
+    /** Deposit money still held on the contract: received, less what was kept (adjusted) and what was given back. */
+    public BigDecimal depositHeld(Long contractId) {
+        BigDecimal held = BigDecimal.ZERO;
+        for (RentalDepositEntry e : deposits.findByContractIdOrderByIdAsc(contractId))
+            held = RentalDepositEntry.RECEIVED.equals(e.getType()) ? held.add(e.getAmount()) : held.subtract(e.getAmount());
+        return held;
+    }
+
+    /** All deposit money ever received on the contract (what the dispatch rule compares with the deposit required). */
+    public BigDecimal depositReceived(Long contractId) {
+        return deposits.findByContractIdOrderByIdAsc(contractId).stream().filter(e -> RentalDepositEntry.RECEIVED.equals(e.getType()))
+                .map(RentalDepositEntry::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
 
     // ------------------------------------------------------------------ genset
     /** Locks the genset row, checks it is free and marks it Reserved. Two people asking at once wait for each other here. */

@@ -40,6 +40,7 @@ public class RentalController {
                 BigDecimal extraHourRate, String fuelBy, BigDecimal depositRequired, BigDecimal transportCharge, BigDecimal operatorCharge,
                 LocalDate signedOn, String notes) {}
     record Swap(Long gensetId) {}
+    record DepositSave(String type, BigDecimal amount, LocalDate date, String mode, String reference, String note) {}
     record Row(Long id, String refNo, String status, String statusLabel, Long customerId, String customerName, Long gensetId, String gensetCode,
                BigDecimal kva, LocalDate startDate, LocalDate expectedEndDate, String rentBasis, BigDecimal rentAmount, BigDecimal depositRequired,
                BigDecimal depositHeld) {}
@@ -152,6 +153,49 @@ public class RentalController {
         deposits.deleteAll(deposits.findByContractIdOrderByIdAsc(c.getId()));
         audit.log(me, AppModule.RENTALS, "DELETE", "RentalContract", c.getId(), c.getRefNo());
         repo.delete(c);
+    }
+
+    // ------------------------------------------------------------------ deposit
+    static final Set<String> DEPOSIT_TYPES = Set.of(RentalDepositEntry.RECEIVED, RentalDepositEntry.ADJUSTED, RentalDepositEntry.REFUNDED);
+
+    /** Entries are never edited: a wrong one is deleted by an administrator and entered again. */
+    @PostMapping("/{id}/deposits") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
+    public Detail addDeposit(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody DepositSave in) {
+        RentalContract c = service.find(id, me);
+        String type = in.type() == null ? "" : in.type().trim().toUpperCase();
+        if (!DEPOSIT_TYPES.contains(type)) throw bad("Entry must be RECEIVED, ADJUSTED or REFUNDED");
+        if (in.amount() == null || in.amount().signum() <= 0) throw bad("Amount must be more than zero");
+        if (in.amount().scale() > 2) throw bad("Amount can have at most two decimals");
+        LocalDate date = in.date() == null ? LocalDate.now() : in.date();
+        if (date.isAfter(LocalDate.now().plusDays(1))) throw bad("Date cannot be in the future");
+        RentalStatus st = c.statusValue();
+        if (st == RentalStatus.CLOSED) throw RentalService.conflict("This contract is closed.");
+        if (st == RentalStatus.CANCELLED && !RentalDepositEntry.REFUNDED.equals(type)) throw RentalService.conflict("A cancelled contract can only refund the deposit it holds.");
+        if (!RentalDepositEntry.RECEIVED.equals(type)) {
+            BigDecimal held = service.depositHeld(c.getId());
+            if (in.amount().compareTo(held) > 0) throw RentalService.conflict("Only Rs. " + held.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() + " of deposit is held on this contract.");
+        }
+        RentalDepositEntry e = new RentalDepositEntry();
+        e.setContractId(c.getId()); e.setType(type); e.setAmount(in.amount()); e.setEntryDate(date);
+        e.setMode(GensetController.trim(in.mode(), 40)); e.setReference(GensetController.trim(in.reference(), 255)); e.setNote(GensetController.trim(in.note(), 600));
+        e.setUserId(me.userId()); e.setUserName(me.name()); e.setAt(Instant.now());
+        deposits.saveAndFlush(e);
+        audit.log(me, AppModule.RENTALS, "DEPOSIT", "RentalContract", c.getId(), c.getRefNo() + ": " + type.toLowerCase() + " Rs. " + in.amount().toPlainString());
+        return detail(c, me);
+    }
+
+    @DeleteMapping("/{id}/deposits/{entryId}") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
+    public Detail deleteDeposit(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @PathVariable Long entryId) {
+        if (!me.admin()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only an administrator can delete a deposit entry");
+        RentalContract c = service.find(id, me);
+        RentalDepositEntry e = deposits.findByIdAndContractId(entryId, c.getId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Deposit entry not found"));
+        if (c.statusValue() == RentalStatus.CLOSED) throw RentalService.conflict("This contract is closed.");
+        if (RentalDepositEntry.RECEIVED.equals(e.getType()) && service.depositHeld(c.getId()).compareTo(e.getAmount()) < 0)
+            throw RentalService.conflict("Money was adjusted or refunded against this receipt. Delete those entries first.");
+        deposits.delete(e);
+        deposits.flush();
+        audit.log(me, AppModule.RENTALS, "DEPOSIT", "RentalContract", c.getId(), c.getRefNo() + ": deleted " + e.getType().toLowerCase() + " Rs. " + e.getAmount().toPlainString());
+        return detail(c, me);
     }
 
     // ------------------------------------------------------------------ pages of the signed agreement
