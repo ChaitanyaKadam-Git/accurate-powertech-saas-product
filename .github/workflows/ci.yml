@@ -86,8 +86,14 @@ jobs:
         run: |
           export JWT_SECRET="$(openssl rand -hex 48)"
           nohup java -jar target/quote-1.0.0.jar > backend.log 2>&1 &
+          # Health turns UP when the web server is up, which is before the seed administrator is written: wait until
+          # that account can sign in, otherwise the first check of the script can run too early.
           for i in $(seq 1 60); do
-            curl -fsS http://localhost:8080/actuator/health 2>/dev/null | grep -q UP && exit 0
+            if curl -fsS http://localhost:8080/actuator/health 2>/dev/null | grep -q UP; then
+              code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+                -d "{\"email\":\"$SEED_ADMIN_EMAIL\",\"password\":\"$SEED_ADMIN_PASSWORD\"}" http://localhost:8080/api/auth/login)
+              [ "$code" = 200 ] && exit 0
+            fi
             sleep 2
           done
           echo "backend did not start"; tail -80 backend.log; exit 1
