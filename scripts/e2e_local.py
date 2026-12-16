@@ -802,6 +802,44 @@ check("fleet import: file without the header refused", call("POST", "/gensets/im
 s, a = call("GET", "/admin/activity/audit", ADMIN, params={"module": "FLEET", "action": "IMPORT", "size": 10})
 check("fleet imports in the activity log", s == 200 and a["total"] == 2)
 
+print("\n== Rental quotation")
+gsec = call("GET", "/quotations/template", PRIYA, params={"line": "GENSET"})[1]
+rq_body = {"businessLine": "GENSET", "clientName": "Metro Hospital", "customerId": cmetro["id"], "projectLocation": "Kothrud", "capacityKw": 125, "gstPercent": 18,
+           "sections": gsec, "rental": True, "rentAmount": 85000, "rentalPeriod": 6, "hoursIncluded": 300, "extraHourRate": 250, "depositAmount": 170000,
+           "items": [{"equipment": "Transport to site and back", "uom": "Trip", "qty": 2, "unitPrice": 12000}]}
+s, rq = call("POST", "/quotations", PRIYA, rq_body)
+check("rental quotation saved, defaults filled", s == 200 and rq["rental"] is True and rq["rentBasis"] == "MONTH" and rq["fuelBy"] == "CUSTOMER"
+      and rq["rentalQuantity"] == 1 and float(rq["rentAmount"]) == 85000 and abs(rq["total"] - 28320) < 0.01, (s, rq))
+check("rental on a solar quotation refused", call("POST", "/quotations", PRIYA, {**rq_body, "businessLine": "SOLAR"})[0] == 400)
+check("rental on a proforma refused", call("POST", "/quotations", PRIYA, {**rq_body, "docType": "PROFORMA"})[0] == 400)
+check("rental without rent refused", call("POST", "/quotations", PRIYA, {**rq_body, "rentAmount": None})[0] == 400)
+check("rental with zero rent refused", call("POST", "/quotations", PRIYA, {**rq_body, "rentAmount": 0})[0] == 400)
+check("rental quantity 0 refused", call("POST", "/quotations", PRIYA, {**rq_body, "rentalQuantity": 0})[0] == 400)
+check("rental quantity 51 refused", call("POST", "/quotations", PRIYA, {**rq_body, "rentalQuantity": 51})[0] == 400)
+check("unknown rent basis refused", call("POST", "/quotations", PRIYA, {**rq_body, "rentBasis": "WEEK"})[0] == 400)
+check("unknown diesel choice refused", call("POST", "/quotations", PRIYA, {**rq_body, "fuelBy": "NOBODY"})[0] == 400)
+check("negative extra-hour rate refused", call("POST", "/quotations", PRIYA, {**rq_body, "extraHourRate": -1})[0] == 400)
+s, rq2 = call("PUT", f"/quotations/{rq['id']}", PRIYA, {**rq, "rentBasis": "DAY", "rentAmount": 4500, "fuelBy": "OWNER", "rentalQuantity": 2})
+check("rental terms edited", s == 200 and rq2["rentBasis"] == "DAY" and float(rq2["rentAmount"]) == 4500 and rq2["fuelBy"] == "OWNER" and rq2["rentalQuantity"] == 2, (s, rq2))
+check("rental quotation cannot become a proforma (409)", call("POST", f"/quotations/{rq['id']}/convert", PRIYA, params={"type": "PROFORMA"})[0] == 409)
+check("rental quotation cannot become an invoice (409)", call("POST", f"/quotations/{rq['id']}/convert", PRIYA, params={"type": "INVOICE"})[0] == 409)
+s, rcl = call("POST", f"/quotations/{rq['id']}/clone", PRIYA)
+check("duplicate keeps the rental terms", s == 200 and rcl["rental"] is True and rcl["rentBasis"] == "DAY" and float(rcl["rentAmount"]) == 4500 and rcl["rentalQuantity"] == 2)
+call("DELETE", f"/quotations/{rcl['id']}", ADMIN)
+s, rpdf = call("GET", f"/quotations/{rq['id']}/pdf", PRIYA, raw=True)
+check("rental quotation PDF generated", s == 200 and rpdf[:4] == b"%PDF")
+s, off = call("PUT", f"/quotations/{rq['id']}", PRIYA, {**rq2, "rental": False})
+check("switching rental off clears the terms", s == 200 and off["rental"] is False and off["rentAmount"] is None and off["rentBasis"] is None and off["rentalQuantity"] is None, (s, off))
+s, rq = call("PUT", f"/quotations/{rq['id']}", PRIYA, {**rq2, "rentBasis": "MONTH", "rentAmount": 85000, "fuelBy": "CUSTOMER", "rentalQuantity": 2})
+s, old = call("GET", f"/quotations/{gq['id']}", ADMIN)
+check("sale genset quotation made earlier is not rental", s == 200 and old["rental"] is False and old["rentAmount"] is None)
+s, old2 = call("PUT", f"/quotations/{gq['id']}", ADMIN, old)
+check("sale quotation still saves with the same total", s == 200 and abs(old2["total"] - 1711000) < 0.01 and old2["rental"] is False)
+s, opi = call("POST", f"/quotations/{gq['id']}/convert", ADMIN, params={"type": "PROFORMA"})
+check("sale quotation still converts to a proforma", s == 200 and opi["docType"] == "PROFORMA" and opi["rental"] is False)
+check("sale quotation still prints", call("GET", f"/quotations/{gq['id']}/pdf", ADMIN, raw=True)[1][:4] == b"%PDF")
+call("DELETE", f"/quotations/{opi['id']}", ADMIN)
+
 # ---------------------------------------------------------------- 12. other company is isolated
 print("\n== Tenant isolation")
 s, r = call("POST", "/auth/register", body={"email": "owner@othersolar.local", "password": "Other@2026x", "companyName": "Other Solar"})

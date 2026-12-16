@@ -38,6 +38,17 @@ public class Quotation {
     private BigDecimal gstPercent = new BigDecimal("8.9");
     private boolean showItemPrices = true;
 
+    // rental offer (genset quotations only): rent, hours and deposit are per genset; items then hold the one-time charges
+    private boolean rental;
+    @Column(length = 10) private String rentBasis;      // MONTH | DAY
+    private BigDecimal rentAmount;
+    private Integer rentalPeriod;                        // counted in the rent basis (months or days)
+    private BigDecimal hoursIncluded;                    // running hours covered by the rent, per month or per day
+    private BigDecimal extraHourRate;
+    @Column(length = 10) private String fuelBy;         // CUSTOMER (dry hire) | OWNER (wet hire)
+    private BigDecimal depositAmount;
+    private Integer rentalQuantity;                      // gensets of this size; one rental contract per genset
+
     @Column(columnDefinition = "TEXT") private String paymentTerms;   // when empty, the standard payment terms are used
     private String coverImageKey;                                      // overrides the company's default cover image
     private String signatoryName, signatoryTitle, signatoryPhone, signatoryEmail;   // override the company defaults

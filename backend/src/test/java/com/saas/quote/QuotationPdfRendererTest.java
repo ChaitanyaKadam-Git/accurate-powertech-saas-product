@@ -1,8 +1,11 @@
 package com.saas.quote;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
+import com.lowagie.text.pdf.PdfReader;
+import com.lowagie.text.pdf.parser.PdfTextExtractor;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -92,4 +95,66 @@ class QuotationPdfRendererTest {
 
     @Test void solarQuotation() throws Exception { check(quote("SOLAR", "30", "8.9"), "sample-quotation-solar.pdf"); }
     @Test void gensetQuotation() throws Exception { check(quote("GENSET", "62.5", "18"), "sample-quotation-genset.pdf"); }
+
+    /** All the text of the PDF, pages joined, runs of white space collapsed. */
+    private String text(Quotation q) throws Exception {
+        PdfReader reader = new PdfReader(renderer().build(q, company()));
+        PdfTextExtractor ex = new PdfTextExtractor(reader);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 1; i <= reader.getNumberOfPages(); i++) sb.append(ex.getTextFromPage(i)).append(' ');
+        return sb.toString().replaceAll("\\s+", " ");
+    }
+
+    private Quotation rental() {
+        Quotation q = quote("GENSET", "125", "18");
+        q.setRental(true);
+        q.setRentBasis("MONTH");
+        q.setRentAmount(new BigDecimal("85000"));
+        q.setRentalPeriod(6);
+        q.setHoursIncluded(new BigDecimal("300"));
+        q.setExtraHourRate(new BigDecimal("250"));
+        q.setFuelBy("CUSTOMER");
+        q.setDepositAmount(new BigDecimal("170000"));
+        q.setRentalQuantity(2);
+        q.setItems(List.of(item(1, "Transport to site and back", "Truck with crane", "", "Trip", "2", "12000")));
+        return q;
+    }
+
+    @Test void rentalQuotationPrintsTermsAndNoProjectTotal() throws Exception {
+        Quotation q = rental();
+        check(q, "sample-quotation-genset-rental.pdf");
+        String t = text(q);
+        assertTrue(t.contains("GENSET RENTAL OFFER"), "cover wording");
+        assertTrue(t.contains("Rental terms"), "terms heading");
+        assertTrue(t.replace(",", "").contains("85000"), "rent amount");
+        assertTrue(t.contains("per month"), "rent basis");
+        assertTrue(t.contains("300"), "hours included");
+        assertTrue(t.contains("Security deposit") && t.replace(",", "").contains("170000"), "deposit");
+        assertTrue(t.contains("GST extra as applicable"), "tax note");
+        assertTrue(t.contains("One-time charges"), "charges heading");
+        assertFalse(t.contains("TOTAL PROJECT PRICE"), "no project total on a rental offer");
+        assertFalse(t.contains("SUPPLY & COMMISSIONING OFFER"), "no sale wording on a rental offer");
+    }
+
+    @Test void rentalQuotationWithoutItemsOmitsCharges() throws Exception {
+        Quotation q = rental();
+        q.setItems(List.of());
+        String t = text(q);
+        assertTrue(t.contains("Rental terms"));
+        assertFalse(t.contains("One-time charges"));
+    }
+
+    @Test void rentalTermsPrintEvenWithoutAnOfferSection() throws Exception {
+        Quotation q = rental();
+        q.setSections(q.getSections().stream().filter(x -> !"OFFER".equals(x.getKind())).toList());
+        assertTrue(text(q).contains("Rental terms"));
+    }
+
+    @Test void saleGensetQuotationUnchanged() throws Exception {
+        String t = text(quote("GENSET", "62.5", "18"));
+        assertTrue(t.contains("SUPPLY & COMMISSIONING OFFER"));
+        assertTrue(t.contains("TOTAL PROJECT PRICE"));
+        assertFalse(t.contains("Rental terms"));
+        assertFalse(t.contains("One-time charges"));
+    }
 }

@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 @RestController @RequestMapping("/api/quotations") @RequiredArgsConstructor @Transactional
 public class QuotationController {
@@ -121,6 +122,7 @@ public class QuotationController {
     @PostMapping("/{id}/convert") @Requires(module = AppModule.QUOTATIONS, right = Right.CREATE)
     public Quotation convert(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestParam String type) {
         Quotation src = own(id, me);
+        if (src.isRental()) throw new ResponseStatusException(HttpStatus.CONFLICT, "A rental quotation becomes a rental contract, not an invoice");
         DocType to = DocType.of(type);
         if (to == DocType.QUOTATION) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose proforma or invoice");
         if (DocType.of(src.getDocType()) == DocType.INVOICE) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A tax invoice cannot be converted again");
@@ -224,6 +226,27 @@ public class QuotationController {
         for (QuoteItem i : in.getItems() == null ? List.<QuoteItem>of() : in.getItems())
             if (i.getQty() != null && i.getQty().signum() < 0)
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Quantity cannot be negative");   // a negative unit price stays allowed: discount lines
+        if (in.isRental()) validateRental(in);
+    }
+
+    static final Set<String> RENT_BASES = Set.of("MONTH", "DAY"), FUEL_BY = Set.of("CUSTOMER", "OWNER");
+
+    /** Rental terms belong to a genset quotation only. Rent is required; the other terms may be left open. */
+    private static void validateRental(Quotation in) {
+        if (BusinessLine.of(in.getBusinessLine()) != BusinessLine.GENSET || DocType.of(in.getDocType()) != DocType.QUOTATION)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Rental terms can only be put on a genset quotation");
+        if (in.getRentAmount() == null || in.getRentAmount().signum() <= 0)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Rent amount is required for a rental quotation");
+        if (!blank(in.getRentBasis()) && !RENT_BASES.contains(in.getRentBasis().trim().toUpperCase()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Rent is charged per MONTH or per DAY");
+        if (!blank(in.getFuelBy()) && !FUEL_BY.contains(in.getFuelBy().trim().toUpperCase()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Diesel is supplied by CUSTOMER or OWNER");
+        if (in.getRentalQuantity() != null && (in.getRentalQuantity() < 1 || in.getRentalQuantity() > 50))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Number of gensets must be 1 to 50");
+        if (in.getRentalPeriod() != null && (in.getRentalPeriod() < 1 || in.getRentalPeriod() > 3650))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Rental period is not valid");
+        for (BigDecimal v : new BigDecimal[]{in.getHoursIncluded(), in.getExtraHourRate(), in.getDepositAmount()})
+            if (v != null && v.signum() < 0) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Hours, extra-hour rate and deposit cannot be negative");
     }
 
     private static boolean blank(String s) { return s == null || s.isBlank(); }
@@ -253,6 +276,16 @@ public class QuotationController {
         t.setSignatoryTitle(in.getSignatoryTitle());
         t.setSignatoryPhone(in.getSignatoryPhone());
         t.setSignatoryEmail(in.getSignatoryEmail());
+        boolean rental = in.isRental();
+        t.setRental(rental);
+        t.setRentBasis(!rental ? null : blank(in.getRentBasis()) ? "MONTH" : in.getRentBasis().trim().toUpperCase());
+        t.setRentAmount(rental ? in.getRentAmount() : null);
+        t.setRentalPeriod(rental ? in.getRentalPeriod() : null);
+        t.setHoursIncluded(rental ? in.getHoursIncluded() : null);
+        t.setExtraHourRate(rental ? in.getExtraHourRate() : null);
+        t.setFuelBy(!rental ? null : blank(in.getFuelBy()) ? "CUSTOMER" : in.getFuelBy().trim().toUpperCase());
+        t.setDepositAmount(rental ? in.getDepositAmount() : null);
+        t.setRentalQuantity(!rental ? null : in.getRentalQuantity() == null ? 1 : in.getRentalQuantity());
 
         t.getItems().clear();
         int n = 1;
