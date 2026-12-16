@@ -7,9 +7,8 @@ import { BrandService } from './brand';
 import { ImagePickerComponent } from './image-picker.component';
 
 @Component({
-  standalone: true,
-  imports: [FormsModule, ImagePickerComponent, RouterLink],
-  template: `
+    imports: [FormsModule, ImagePickerComponent, RouterLink],
+    template: `
     <div class="page-h"><div><h1>Settings</h1><p class="muted">Company details, standard text and your account.</p></div></div>
     <div class="tabs">
       <button [class.on]="tab === 'company'" (click)="tab = 'company'">Company</button>
@@ -101,7 +100,7 @@ import { ImagePickerComponent } from './image-picker.component';
         @if (accountMsg) { <p [class.error]="accountError" [class.ok]="!accountError">{{ accountMsg }}</p> }
       </div>
     }
-  `,
+  `
 })
 export class SectionsComponent implements OnInit {
   private api = inject(Api);

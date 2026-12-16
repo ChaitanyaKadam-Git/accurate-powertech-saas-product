@@ -19,10 +19,9 @@ function labelTables() {
 }
 
 @Component({
-  selector: 'app-root',
-  standalone: true,
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, IconComponent],
-  template: `
+    selector: 'app-root',
+    imports: [RouterOutlet, RouterLink, RouterLinkActive, IconComponent],
+    template: `
     @if (!auth.loggedIn || auth.mustChange()) {
       <router-outlet />
     } @else {
@@ -85,7 +84,7 @@ function labelTables() {
         </div>
       </div>
     }
-  `,
+  `
 })
 export class AppComponent implements OnInit, OnDestroy {
   auth = inject(AuthService);

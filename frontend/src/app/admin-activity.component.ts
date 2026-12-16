@@ -7,9 +7,8 @@ import { IconComponent } from './icon.component';
 const ACTIONS = ['CREATE', 'EDIT', 'DELETE', 'DOWNLOAD', 'SEND', 'ACTIVATE', 'DEACTIVATE', 'RESET_PASSWORD', 'PERMISSIONS', 'IMPORT', 'PASSWORD_CHANGE', 'LOGIN_FAILED'];
 
 @Component({
-  standalone: true,
-  imports: [FormsModule, DatePipe, IconComponent],
-  template: `
+    imports: [FormsModule, DatePipe, IconComponent],
+    template: `
     <div class="page-h"><div><h1>Activity log</h1><p class="muted">Sign-ins and every change, download and send.</p></div></div>
     <div class="tabs">
       <button [class.on]="tab === 'sessions'" (click)="setTab('sessions')">Sign-in history</button>
@@ -73,7 +72,7 @@ const ACTIONS = ['CREATE', 'EDIT', 'DELETE', 'DOWNLOAD', 'SEND', 'ACTIVATE', 'DE
         <button class="ghost" [disabled]="page + 1 >= pages" (click)="go(page + 1)">Next</button>
       </div>
     </div>
-  `,
+  `
 })
 export class AdminActivityComponent implements OnInit {
   api = inject(Api);

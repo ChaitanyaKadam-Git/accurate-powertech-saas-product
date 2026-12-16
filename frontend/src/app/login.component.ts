@@ -7,9 +7,8 @@ import { BrandService } from './brand';
 import { IconComponent } from './icon.component';
 
 @Component({
-  standalone: true,
-  imports: [FormsModule, IconComponent],
-  template: `
+    imports: [FormsModule, IconComponent],
+    template: `
     <div class="auth">
       <section class="auth-hero">
         <div class="logo-box">
@@ -81,7 +80,7 @@ import { IconComponent } from './icon.component';
         </div>
       </section>
     </div>
-  `,
+  `
 })
 export class LoginComponent implements OnInit {
   private http = inject(HttpClient);

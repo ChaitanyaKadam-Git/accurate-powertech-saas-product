@@ -11,9 +11,8 @@ const KIND: Record<string, string> = { CREATED: 'Created', STAGE: 'Stage', CALL:
 
 /** One enquiry: where it is in the customer flow, its details and dates, its statements and its timeline. */
 @Component({
-  standalone: true,
-  imports: [FormsModule, DatePipe, DecimalPipe, RouterLink, IconComponent],
-  template: `
+    imports: [FormsModule, DatePipe, DecimalPipe, RouterLink, IconComponent],
+    template: `
     <p><a routerLink="/enquiries">&larr; All enquiries</a></p>
     @if (d; as d) {
       <div class="page-h">
@@ -159,7 +158,7 @@ const KIND: Record<string, string> = { CREATED: 'Created', STAGE: 'Stage', CALL:
         <div style="margin-top:12px"><button [disabled]="busy" (click)="saveEdit()">Save changes</button><button class="ghost" (click)="f = null">Cancel</button></div>
       </div></div>
     }
-  `,
+  `
 })
 export class EnquiryDetailComponent implements OnInit {
   private api = inject(Api);
