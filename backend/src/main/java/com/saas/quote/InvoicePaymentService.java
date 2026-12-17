@@ -158,17 +158,15 @@ public class InvoicePaymentService {
     public void delete(AuthUser me, Long paymentId) {
         InvoicePayment p = payments.findByIdAndTenantId(paymentId, me.tenantId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Payment not found"));
         if (!me.admin()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only an administrator can delete a payment");
-        Quotation q = invoice(p.getQuotationId(), me.tenantId(), true);
         if (InvoicePayment.RENT_CREDIT.equals(p.getSource()))
             throw RentalService.conflict("A rent credit belongs to the final bill of its contract. Reopen that bill to remove the credit.");
-        if (InvoicePayment.DEPOSIT.equals(p.getSource()) && p.getDepositEntryId() != null) {
-            RentalDepositEntry e = deposits.findById(p.getDepositEntryId()).orElse(null);
-            if (e != null) {
-                RentalContract c = contracts.lock(e.getContractId(), me.tenantId()).orElse(null);
-                if (c != null && c.statusValue() == RentalStatus.CLOSED) throw RentalService.conflict("The contract of this deposit is closed. Its deposit entries can no longer change.");
-                deposits.delete(e);
-            }
-        }
+        // Locks are always taken contract first, invoice second (as when deposit is kept against an invoice).
+        RentalDepositEntry e = InvoicePayment.DEPOSIT.equals(p.getSource()) && p.getDepositEntryId() != null ? deposits.findById(p.getDepositEntryId()).orElse(null) : null;
+        RentalContract c = e == null ? null : contracts.lock(e.getContractId(), me.tenantId()).orElse(null);
+        Quotation q = invoice(p.getQuotationId(), me.tenantId(), true);
+        if (payments.findByIdAndTenantId(paymentId, me.tenantId()).isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Payment not found");
+        if (c != null && c.statusValue() == RentalStatus.CLOSED) throw RentalService.conflict("The contract of this deposit is closed. Its deposit entries can no longer change.");
+        if (e != null) deposits.delete(e);
         payments.delete(p);
         payments.flush();
         audit.log(me, AppModule.BILLING, "PAYMENT_DELETE", "Quotation", q.getId(), q.getRefNo() + ": " + p.getSource().toLowerCase().replace('_', ' ') + " of Rs. "

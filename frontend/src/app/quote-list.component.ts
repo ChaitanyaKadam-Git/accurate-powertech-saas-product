@@ -2,7 +2,7 @@ import { Component, OnInit, inject } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
-import { Api, LINES, Summary, VISIBLE_DOC_TYPES, docTypeOf, lineOf } from './api';
+import { Api, LINES, Summary, VISIBLE_DOC_TYPES, docTypeOf, lineOf, payBadge, payLabel } from './api';
 import { AuthService } from './auth';
 import { IconComponent } from './icon.component';
 
@@ -29,7 +29,7 @@ import { IconComponent } from './icon.component';
                 <tr>
                   <td><a [routerLink]="['/quote', r.id]">{{ r.refNo }}</a></td>
                   @if (types.length > 1) { <td><span class="badge" [class.ok]="r.docType === 'INVOICE'" [class.warn]="r.docType === 'PROFORMA'">{{ typeOf(r.docType).label }}</span></td> }
-                  <td><span class="badge">{{ lineOf(r.businessLine).label }}</span>@if (r.rental) { <span class="badge info">Rental</span> }</td>
+                  <td><span class="badge">{{ lineOf(r.businessLine).label }}</span>@if (r.rental) { <span class="badge info">Rental</span> }@if (r.rentalBillId) { <span class="badge info">Rent</span> }@if (r.payStatus) { <span class="badge" [class]="payBadge(r.payStatus)">{{ payLabel(r.payStatus) }}</span> }</td>
                   <td>{{ r.quoteDate | date: 'dd MMM yyyy' }}</td>
                   <td><b>{{ r.clientName || '-' }}</b></td>
                   <td>@if (r.customerCode) { <a class="code" [routerLink]="['/customers', r.customerId]">{{ r.customerCode }}</a> } @else { - }</td>
@@ -37,11 +37,12 @@ import { IconComponent } from './icon.component';
                   <td class="r"><b>&#8377;{{ r.total | number: '1.2-2' }}</b></td>
                   @if (auth.isAdmin() || showOwner) { <td>{{ r.createdBy || '-' }}</td> }
                   <td class="actions">
-                    <a [routerLink]="['/quote', r.id]">{{ auth.can('QUOTATIONS', 'EDIT') ? 'Edit' : 'Open' }}</a>
+                    <a [routerLink]="['/quote', r.id]">{{ auth.can('QUOTATIONS', 'EDIT') && !r.rentalBillId ? 'Edit' : 'Open' }}</a>
+                    @if (r.rentalBillId && auth.can('BILLING', 'VIEW')) { <a [routerLink]="['/billing/bills', r.rentalBillId]">Rent bill</a> }
                     @if (auth.can('PDF', 'VIEW')) { <button class="link" (click)="api.preview(r.id)">Preview</button> }
                     @if (auth.can('PDF', 'DOWNLOAD')) { <button class="link" (click)="api.download(r.id, r.refNo)">PDF</button> }
-                    @if (auth.can('QUOTATIONS', 'CREATE')) { <button class="link" (click)="copy(r.id)">Duplicate</button> }
-                    @if (auth.can('QUOTATIONS', 'DELETE')) { <button class="link danger" (click)="del(r.id)">Delete</button> }
+                    @if (auth.can('QUOTATIONS', 'CREATE') && !r.rentalBillId) { <button class="link" (click)="copy(r.id)">Duplicate</button> }
+                    @if (auth.can('QUOTATIONS', 'DELETE') && !r.rentalBillId) { <button class="link danger" (click)="del(r.id)">Delete</button> }
                   </td>
                 </tr>
               }
@@ -63,7 +64,7 @@ export class QuoteListComponent implements OnInit {
   types = VISIBLE_DOC_TYPES;
   typeOf = docTypeOf;
   lines = LINES;
-  lineOf = lineOf;
+  lineOf = lineOf; payBadge = payBadge; payLabel = payLabel;
   get showOwner() { return this.rows.some(r => !!r.createdBy); }
 
   ngOnInit() { this.load(); }
@@ -76,5 +77,7 @@ export class QuoteListComponent implements OnInit {
   }
 
   copy(id: number) { this.api.clone(id).subscribe(q => this.router.navigate(['/quote', q.id])); }
-  del(id: number) { if (confirm('Delete this statement? This cannot be undone.')) this.api.remove(id).subscribe(() => this.load()); }
+  del(id: number) {
+    if (confirm('Delete this statement? This cannot be undone.')) this.api.remove(id).subscribe({ next: () => this.load(), error: e => alert(e.error?.message || 'Could not delete the statement') });
+  }
 }

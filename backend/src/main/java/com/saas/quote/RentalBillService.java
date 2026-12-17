@@ -408,13 +408,13 @@ public class RentalBillService {
         Map<Long, String> names = new HashMap<>();
         BigDecimal pct = gstPercent(me.tenantId());
         List<Row> out = new ArrayList<>();
+        // Drafts are brought up to date while they are listed, under their contract's lock. Two lists read at the same moment
+        // must take those locks in one order (contract id), or each ends up waiting for the other.
+        for (Long cid : found.stream().filter(RentalBill::isDraft).map(RentalBill::getContractId).distinct().sorted().toList())
+            ctx.put(cid, load(lock(cid, me.tenantId())));
         for (RentalBill b : found) {
             Ctx x = ctx.get(b.getContractId());
-            if (x == null) {
-                boolean drafts = found.stream().anyMatch(o -> o.getContractId().equals(b.getContractId()) && o.isDraft());
-                RentalContract c = drafts ? lock(b.getContractId(), me.tenantId()) : contracts.findByIdAndTenantId(b.getContractId(), me.tenantId()).orElseThrow();
-                ctx.put(b.getContractId(), x = load(c));
-            }
+            if (x == null) ctx.put(b.getContractId(), x = load(contracts.findByIdAndTenantId(b.getContractId(), me.tenantId()).orElseThrow()));
             Calc k = b.isDraft() ? recalc(b, x, false) : new Calc(b, List.of(), null);
             Quotation inv = b.getInvoiceId() == null ? null : quotations.findByIdAndOwnerId(b.getInvoiceId(), me.tenantId()).orElse(null);
             BigDecimal p = inv != null && inv.getGstPercent() != null ? inv.getGstPercent() : pct;

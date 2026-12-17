@@ -30,7 +30,7 @@ public class BillingReportService {
     private final RentalBillService billService;
     private final Clock clock;
 
-    public record DueRow(Long invoiceId, String refNo, LocalDate date, LocalDate dueDate, Long customerId, String customerName, Long contractId, String contractRef,
+    public record DueRow(Long invoiceId, String refNo, LocalDate date, LocalDate dueDate, Long customerId, String customerName, Long billId, Long contractId, String contractRef,
                          boolean rentInvoice, BigDecimal total, BigDecimal settled, BigDecimal balance, int daysOverdue) {}
     public record Buckets(BigDecimal notDue, BigDecimal d1_30, BigDecimal d31_60, BigDecimal d61_90, BigDecimal over90) {}
     /** totalBalance is the sum of the rows, credits included; credit is what customers are owed (rows below zero), as a positive figure. */
@@ -66,7 +66,7 @@ public class BillingReportService {
             String name = inv.getCustomerId() != null && names.containsKey(inv.getCustomerId()) ? names.get(inv.getCustomerId()) : inv.getClientName();
             if (!needle.isEmpty() && !((inv.getRefNo() == null ? "" : inv.getRefNo()) + " " + (name == null ? "" : name) + " " + (c == null ? "" : c.getRefNo()))
                     .toLowerCase().contains(needle)) continue;
-            rows.add(new DueRow(inv.getId(), inv.getRefNo(), inv.getQuoteDate(), inv.getDueDate(), inv.getCustomerId(), name, c == null ? null : c.getId(),
+            rows.add(new DueRow(inv.getId(), inv.getRefNo(), inv.getQuoteDate(), inv.getDueDate(), inv.getCustomerId(), name, inv.getRentalBillId(), c == null ? null : c.getId(),
                     c == null ? null : c.getRefNo(), inv.getRentalBillId() != null, m.total(), m.settled(), m.balance(), m.daysOverdue()));
         }
         rows.sort(Comparator.comparing(DueRow::daysOverdue).reversed().thenComparing(DueRow::invoiceId));

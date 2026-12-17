@@ -185,7 +185,7 @@ export interface PaymentRow {
   tdsAmount: number; mode: string | null; reference: string | null; note: string | null; source: string; userName: string | null;
 }
 export interface DueRow {
-  invoiceId: number; refNo: string; date: string; dueDate: string | null; customerId: number | null; customerName: string; contractId: number | null;
+  invoiceId: number; refNo: string; date: string; dueDate: string | null; customerId: number | null; customerName: string; billId: number | null; contractId: number | null;
   contractRef: string | null; rentInvoice: boolean; total: number; settled: number; balance: number; daysOverdue: number;
 }
 export interface Dues {

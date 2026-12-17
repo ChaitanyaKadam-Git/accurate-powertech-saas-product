@@ -53,12 +53,12 @@ import { InvoicePaymentsComponent } from './invoice-payments.component';
       <div class="card">
         <div class="card-h"><div><h3>Lines</h3><p>Rent, operator, transport, extra hours and diesel come from the contract. Other lines can be added while the bill is a draft.</p></div>
           @if (canLines && !line) { <button (click)="openLine()"><app-icon name="plus" [size]="18" /> Add line</button> }</div>
-        <div class="scroll"><table>
+        <div class="scroll"><table style="min-width:520px">
           <thead><tr><th>Description</th><th class="r">Qty</th><th>Unit</th><th class="r">Rate</th><th class="r">Amount</th><th></th></tr></thead>
           <tbody>
             @for (l of v.lines; track l.id) {
               <tr>
-                <td class="w-main">{{ l.description }}</td>
+                <td class="w-main" style="white-space:normal">{{ l.description }}</td>
                 <td class="r nowrap">{{ l.qty | number: '1.0-3' }}</td><td>{{ l.uom || '-' }}</td>
                 <td class="r nowrap">{{ l.rate == null ? '-' : (l.rate | number: '1.2-2') }}</td>
                 <td class="r nowrap"><b>{{ l.amount | number: '1.2-2' }}</b></td>

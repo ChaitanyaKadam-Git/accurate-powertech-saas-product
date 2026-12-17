@@ -1780,6 +1780,10 @@ check("a contract without a reading says since when", fur["days"] == 40 and fur[
 s, db = call("GET", "/dashboard/billing", ADMIN)
 check("dashboard figures for billing", s == 200 and db["draftBills"] == len(todo["drafts"]) and db["readingsOverdue"] == len(todo["readingsOverdue"])
       and round(float(db["overdueAmount"]), 2) == rowsum(ov["rows"]), (s, db))
+res = []
+ths = [threading.Thread(target=lambda u=u: res.append(call("GET", u, ADMIN)[0])) for u in ["/billing/todo", "/billing/bills", "/dashboard/billing", "/billing/bills"] * 6]
+[t.start() for t in ths]; [t.join() for t in ths]
+check("to-do, bill list and dashboard read at the same moment all answer (no deadlock)", res.count(200) == len(ths), res)
 check("to do and dashboard figures need the billing right (403)", call("GET", "/billing/todo", PRIYA)[0] == 403 and call("GET", "/dashboard/billing", PRIYA)[0] == 403)
 
 ok = sum(1 for r in results if r[0]); bad = [r for r in results if not r[0]]
