@@ -30,8 +30,10 @@ public class QuotationController {
     private final DocTemplateRepo templateRepo;
     private final NumberingLock numbering;
     private final DocNumbering docNumbering;
+    private final InvoicePaymentService payments;
 
-    record Summary(Long id, String docType, Long sourceId, String businessLine, Long enquiryId, Long customerId, String customerCode, String refNo, String clientName, String projectLocation, LocalDate quoteDate, BigDecimal total, String createdBy, boolean rental, Long rentalBillId) {}
+    record Summary(Long id, String docType, Long sourceId, String businessLine, Long enquiryId, Long customerId, String customerCode, String refNo, String clientName, String projectLocation, LocalDate quoteDate, BigDecimal total, String createdBy, boolean rental, Long rentalBillId,
+                   BigDecimal settled, BigDecimal balance, String payStatus) {}
 
     /** Quotations this person may see: everything in the company, or only their own, depending on the role. */
     @GetMapping @Requires(module = AppModule.QUOTATIONS, right = Right.VIEW)
@@ -42,9 +44,12 @@ public class QuotationController {
         for (AppUser u : users.findByTenantIdOrderByIdDesc(me.tenantId())) names.put(u.getId(), u.displayName());
         List<Quotation> rows = me.seesAllQuotations() ? repo.findByOwnerIdOrderByIdDesc(me.tenantId())
                 : repo.findByOwnerIdAndCreatedByOrderByIdDesc(me.tenantId(), me.userId());
+        Map<Long, InvoicePaymentService.Money> money = payments.moneyOf(me.tenantId(), rows.stream().filter(q -> DocType.of(q.getDocType()) == DocType.INVOICE).toList());
         return rows.stream()
                 .map(q -> new Summary(q.getId(), q.getDocType(), q.getSourceId(), q.getBusinessLine(), q.getEnquiryId(), q.getCustomerId(), codes.get(q.getCustomerId()), q.getRefNo(), q.getClientName(), q.getProjectLocation(), q.getQuoteDate(), q.getTotal(),
-                        q.getCreatedBy() == null ? "" : names.getOrDefault(q.getCreatedBy(), ""), q.isRental(), q.getRentalBillId()))
+                        q.getCreatedBy() == null ? "" : names.getOrDefault(q.getCreatedBy(), ""), q.isRental(), q.getRentalBillId(),
+                        money.containsKey(q.getId()) ? money.get(q.getId()).settled() : null, money.containsKey(q.getId()) ? money.get(q.getId()).balance() : null,
+                        money.containsKey(q.getId()) ? money.get(q.getId()).status() : null))
                 .toList();
     }
 
@@ -63,7 +68,25 @@ public class QuotationController {
     }
 
     @GetMapping("/{id}") @Requires(module = AppModule.QUOTATIONS, right = Right.VIEW)
-    public Quotation get(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return own(id, me); }
+    public Quotation get(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return withMoney(own(id, me)); }
+
+    /** A tax invoice is read together with what has been settled on it. */
+    private Quotation withMoney(Quotation q) {
+        if (q.getId() != null && DocType.of(q.getDocType()) == DocType.INVOICE) {
+            InvoicePaymentService.Money m = payments.money(q);
+            q.setSettled(m.settled()); q.setBalance(m.balance()); q.setPayStatus(m.status());
+        }
+        return q;
+    }
+
+    /** Once money is recorded against an invoice it stays an invoice, and its total cannot fall below what was settled. */
+    private void settledGuard(Quotation q, BigDecimal settledBefore) {
+        if (settledBefore == null) return;
+        if (DocType.of(q.getDocType()) != DocType.INVOICE)
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Payments are recorded against this invoice. It cannot become another kind of document.");
+        if (q.getTotal().setScale(2, java.math.RoundingMode.HALF_UP).compareTo(settledBefore) < 0)
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Rs. " + settledBefore.toPlainString() + " is already settled on this invoice. Its total cannot be less.");
+    }
 
     @PostMapping @Requires(module = AppModule.QUOTATIONS, right = Right.CREATE)
     public Quotation create(@AuthenticationPrincipal AuthUser me, @RequestBody Quotation in) {
@@ -87,8 +110,10 @@ public class QuotationController {
     @PutMapping("/{id}") @Requires(module = AppModule.QUOTATIONS, right = Right.EDIT)
     public Quotation update(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody Quotation in) {
         validate(in);
+        repo.lockByIdAndOwnerId(id, me.tenantId());      // a payment being recorded at this moment waits, and is seen below
         Quotation q = own(id, me);
         notRentInvoice(q);
+        BigDecimal settledBefore = DocType.of(q.getDocType()) == DocType.INVOICE && payments.hasPayments(q.getId()) ? payments.money(q).settled() : null;
         String ref = q.getRefNo();
         assertRefFree(me.tenantId(), in.getRefNo(), q.getId());   // before apply(): the next query would flush the new number
         apply(q, in, me.tenantId());
@@ -96,9 +121,10 @@ public class QuotationController {
         else if (in.getEnquiryId() == null) q.setEnquiryId(null);
         q.setCustomerId(customerFor(in, q, me));
         if (blank(q.getRefNo())) q.setRefNo(blank(ref) ? nextRef(me.tenantId(), DocType.of(q.getDocType())) : ref);   // an empty field never wipes the number
+        settledGuard(q, settledBefore);
         Quotation saved = repo.save(q);
         audit.log(me, AppModule.QUOTATIONS, "EDIT", "Quotation", saved.getId(), saved.getRefNo() + " for " + saved.getClientName());
-        return saved;
+        return withMoney(saved);
     }
 
     @PostMapping("/{id}/clone") @Requires(module = AppModule.QUOTATIONS, right = Right.CREATE)
@@ -157,8 +183,11 @@ public class QuotationController {
 
     @DeleteMapping("/{id}") @Requires(module = AppModule.QUOTATIONS, right = Right.DELETE)
     public void delete(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
+        repo.lockByIdAndOwnerId(id, me.tenantId());
         Quotation q = own(id, me);
         notRentInvoice(q);
+        if (payments.hasPayments(q.getId()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Payments are recorded against " + q.getRefNo() + ". An administrator must delete the payments before the invoice can be deleted.");
         audit.log(me, AppModule.QUOTATIONS, "DELETE", "Quotation", q.getId(), q.getRefNo() + " for " + q.getClientName());
         repo.delete(q);
     }

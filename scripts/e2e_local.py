@@ -1587,6 +1587,132 @@ check("finalised again: a new number, the old one is not used again", s == 200 a
 check("bills final again and contract closed", fin(ADMIN, nb[1]["id"])[0] == 200 and call("POST", f"/rentals/{NM}/close", ADMIN)[0] == 200)
 check("nothing is reopened on a closed contract (409)", reopen(ADMIN, nb[1]["id"])[0] == 409)
 
+print("\n== Payments and credits")
+pay = lambda t, iid, **b: call("POST", f"/billing/invoices/{iid}/payments", t, b)
+refund = lambda t, iid, **b: call("POST", f"/billing/invoices/{iid}/refunds", t, b)
+ledger = lambda iid, t=None: call("GET", f"/billing/invoices/{iid}/payments", t or ADMIN)[1]
+bal = lambda iid: float(ledger(iid)["money"]["balance"])
+pdel = lambda t, pid: call("DELETE", f"/billing/payments/{pid}", t)
+qrow = lambda iid: next(q for q in qlist() if q["id"] == iid)
+T0 = float(call("GET", f"/quotations/{IV0}", ADMIN)[1]["total"])
+aquote = next(q for q in qlist() if q["docType"] == "QUOTATION")
+aprof = next((q for q in qlist() if q["docType"] == "PROFORMA"), None)
+check("a new invoice is unpaid with its whole total outstanding", ledger(IV0)["money"]["status"] == "UNPAID" and bal(IV0) == T0 and qrow(IV0)["payStatus"] == "UNPAID"
+      and float(qrow(IV0)["balance"]) == T0, ledger(IV0))
+check("payment against a quotation or a proforma refused", msg(pay(BILLER, aquote["id"], amount=100), "tax invoice")
+      and (aprof is None or msg(pay(BILLER, aprof["id"], amount=100), "tax invoice")))
+check("payment of nothing refused", msg(pay(BILLER, IV0, amount=0, tdsAmount=0), "Amount"))
+check("negative amount or TDS refused", msg(pay(BILLER, IV0, amount=-5), "Amount") and msg(pay(BILLER, IV0, amount=100, tdsAmount=-1), "TDS"))
+check("amount with three decimals refused", msg(pay(BILLER, IV0, amount=100.125), "Amount"))
+check("payment dated in the future refused", msg(pay(BILLER, IV0, amount=100, date=iso(td + _dt.timedelta(days=3))), "future"))
+check("payment above the balance refused (409)", pay(BILLER, IV0, amount=T0 + 1)[0] == 409 and pay(BILLER, IV0, amount=T0, tdsAmount=0.01)[0] == 409)
+check("BILLING:VIEW alone cannot record a payment (403); no billing right (403); another company (404)", pay(VIKRAM, IV0, amount=100)[0] == 403
+      and pay(PRIYA, IV0, amount=100)[0] == 403 and pay(OTHER_T, IV0, amount=100)[0] == 404 and call("GET", f"/billing/invoices/{IV0}/payments", OTHER_T)[0] == 404)
+IV1 = bill(bills(BL)[1]["id"])[1]["invoice"]["id"]
+T1 = float(call("GET", f"/quotations/{IV1}", ADMIN)[1]["total"])
+s, _ = pay(BILLER, IV1, amount=10000, mode="NEFT", reference="UTR 4455", note="Part payment", date=iso(td))
+m1 = ledger(IV1)
+check("part payment: status and balance follow", s == 200 and m1["money"]["status"] == "PART" and round(float(m1["money"]["balance"]), 2) == round(T1 - 10000, 2)
+      and m1["payments"][0]["mode"] == "NEFT" and m1["payments"][0]["userName"] == "Sneha Joshi" and qrow(IV1)["payStatus"] == "PART", (s, m1))
+rest = (Dc(str(T1)) - Dc("10000") - Dc("1234.56"))
+s, _ = pay(BILLER, IV1, amount=float(rest), tdsAmount=1234.56, reference="UTR 4490")
+check("amount plus TDS to the paisa settles the invoice", s == 200 and ledger(IV1)["money"]["status"] == "PAID" and bal(IV1) == 0 and float(ledger(IV1)["money"]["settled"]) == T1
+      and qrow(IV1)["payStatus"] == "PAID", ledger(IV1))
+check("nothing more can be paid on a settled invoice (409)", pay(BILLER, IV1, amount=1)[0] == 409)
+res = []
+ths = [threading.Thread(target=lambda: res.append(pay(BILLER, IV0, amount=T0)[0])) for _ in range(2)]
+[t.start() for t in ths]; [t.join() for t in ths]
+check("two payments of the whole balance at once: one is taken", sorted(res) == [200, 409] and bal(IV0) == 0 and len(ledger(IV0)["payments"]) == 1, res)
+# sale invoices take payments too, and are then protected
+SI = sale["id"]
+sq = call("GET", f"/quotations/{SI}", ADMIN)[1]
+s, _ = pay(BILLER, SI, amount=100, mode="Cash")
+check("payment against a sale invoice", s == 200 and qrow(SI)["payStatus"] == "PART" and round(float(qrow(SI)["balance"]), 2) == round(float(sq["total"]) - 100, 2), (s, qrow(SI)))
+check("an invoice with payments cannot be deleted (409)", (lambda r: r[0] == 409 and "payment" in r[1].get("message", "").lower())(call("DELETE", f"/quotations/{SI}", ADMIN)))
+check("a sale invoice cannot be edited below what is settled (409)", call("PUT", f"/quotations/{SI}", ADMIN,
+      {**sq, "items": [{"sno": 1, "equipment": "Small item", "qty": 1, "unitPrice": 10, "uom": "nos"}]})[0] == 409)
+check("an invoice with payments cannot become another kind of document (409)", call("PUT", f"/quotations/{SI}", ADMIN, {**sq, "docType": "QUOTATION"})[0] == 409)
+check("a sale invoice with payments can still be edited above the settled amount", call("PUT", f"/quotations/{SI}", ADMIN, {**sq, "poNo": "PO-7781"})[0] == 200
+      and call("GET", f"/quotations/{SI}", ADMIN)[1]["poNo"] == "PO-7781" and float(call("GET", f"/quotations/{SI}", ADMIN)[1]["settled"]) == 100)
+plist = lambda **p: call("GET", "/billing/payments", ADMIN, params=p)[1]
+check("payments list: all, by invoice number, by customer", len(plist()) >= 4 and {x["invoiceRef"] for x in plist(q=sq["refNo"])} == {sq["refNo"]}
+      and all(x["customerId"] == cmetro["id"] for x in plist(customerId=cmetro["id"])) and call("GET", "/billing/payments", PRIYA)[0] == 403)
+SP = ledger(SI)["payments"][0]["id"]
+check("deleting a payment is for administrators (403); another company (404)", pdel(BILLER, SP)[0] == 403 and pdel(OTHER_T, SP)[0] == 404)
+check("administrator deletes the payment; the invoice is unpaid again", pdel(ADMIN, SP)[0] in (200, 204) and qrow(SI)["payStatus"] == "UNPAID" and ledger(SI)["payments"] == [])
+# deposit kept against an invoice
+DP = onrent("DG-P9", 0, 300, hoursIncluded=None, extraHourRate=None)
+dep(ADMIN, DP, {"type": "RECEIVED", "amount": 50000})
+s, vd = fin(ADMIN, bills(DP)[0]["id"])
+IVD = vd["invoice"]["id"]; TD = Dc(str(vd["total"]))
+pay(BILLER, IVD, amount=float(TD - Dc("6000")))
+check("deposit adjusted against another contract's invoice refused", msg(dep(ADMIN, DP, {"type": "ADJUSTED", "amount": 1000, "invoiceId": IV1}), "invoice"))
+check("deposit refund cannot name an invoice", msg(dep(ADMIN, DP, {"type": "REFUNDED", "amount": 1000, "invoiceId": IVD}), "invoice"))
+check("deposit adjusted above the invoice balance refused (409)", dep(ADMIN, DP, {"type": "ADJUSTED", "amount": 7000, "invoiceId": IVD})[0] == 409)
+s, d = dep(PRIYA, DP, {"type": "ADJUSTED", "amount": 5000, "invoiceId": IVD, "note": "Kept against December rent"})
+check("deposit adjusted against the invoice settles it by that much", s == 200 and held(DP) == 45000 and bal(IVD) == 1000
+      and [x["source"] for x in ledger(IVD)["payments"]] == ["MANUAL", "DEPOSIT"], (s, ledger(IVD)))
+DE = [e for e in rget(DP)["deposits"] if e["type"] == "ADJUSTED"][0]["id"]
+check("deleting the deposit entry removes its payment", call("DELETE", f"/rentals/{DP}/deposits/{DE}", ADMIN)[0] == 200 and held(DP) == 50000 and bal(IVD) == 6000
+      and len(ledger(IVD)["payments"]) == 1)
+dep(ADMIN, DP, {"type": "ADJUSTED", "amount": 5000, "invoiceId": IVD})
+DPAY = [x for x in ledger(IVD)["payments"] if x["source"] == "DEPOSIT"][0]["id"]
+check("deleting the payment removes its deposit entry", pdel(ADMIN, DPAY)[0] in (200, 204) and held(DP) == 50000 and bal(IVD) == 6000
+      and not [e for e in rget(DP)["deposits"] if e["type"] == "ADJUSTED"])
+check("deposit refund while an invoice is unpaid is refused for an ordinary user, naming the invoice (409)", (lambda r: r[0] == 409
+      and vd["invoice"]["refNo"] in r[1].get("message", ""))(dep(PRIYA, DP, {"type": "REFUNDED", "amount": 1000})))
+check("administrator can refund all the same", dep(ADMIN, DP, {"type": "REFUNDED", "amount": 1000})[0] == 200 and held(DP) == 49000)
+# early return after the month was invoiced: rent credit, then money back
+ER = onrent("DG-P10", 0, 500, hoursIncluded=None, extraHourRate=None, transportCharge=None)
+s, ve = fin(ADMIN, bills(ER)[0]["id"])
+IVE = ve["invoice"]["id"]; TE = Dc(str(ve["total"]))
+pay(BILLER, IVE, amount=float(TE))
+ho(ADMIN, ER, "return", {**hbody, "at": ago(0), "hourMeter": 500, "fuelPercent": 80}); hphoto(ADMIN, ER, "return"); hdone(ADMIN, ER, "return")
+EF = bills(ER)[-1]["id"]
+net = Dc(str(shr(85000, (td, mend(td))))) - Dc(str(shr(85000, (td, td))))
+gross = net + (net * Dc("0.18")).quantize(Dc("0.01"), ROUND_HALF_UP)
+if td < mend(td):
+    check("final bill shows the rent credit it will give", float(bill(EF)[1]["bill"]["creditPreview"]) == float(gross), (bill(EF)[1]["bill"], gross))
+    check("no credit before the final bill is final", bal(IVE) == 0)
+    s, v = fin(ADMIN, EF)
+    lg = ledger(IVE)
+    check("finalising the final bill credits the unused days with their GST: the customer is in credit", s == 200 and v["invoice"] is None
+          and float(lg["money"]["balance"]) == -float(gross) and lg["money"]["status"] == "CREDIT" and lg["payments"][-1]["source"] == "RENT_CREDIT"
+          and "early return" in lg["payments"][-1]["note"] and f"{(mend(td) - td).days} days" in lg["payments"][-1]["note"].replace("1 day)", "1 days)"), (s, lg))
+    check("refund cannot exceed the credit (409)", refund(BILLER, IVE, amount=float(gross) + 1)[0] == 409)
+    check("refund needs BILLING:CREATE (403)", refund(VIKRAM, IVE, amount=10)[0] == 403)
+    s, _ = refund(BILLER, IVE, amount=float(gross), mode="NEFT", reference="UTR 9001")
+    check("refund of the credit brings the invoice back to settled", s == 200 and bal(IVE) == 0 and ledger(IVE)["money"]["status"] == "PAID"
+          and ledger(IVE)["payments"][-1]["source"] == "REFUND")
+    check("no refund where nothing is in credit (409)", refund(BILLER, IVE, amount=1)[0] == 409 and refund(BILLER, IV1, amount=1)[0] == 409)
+    check("final bill cannot be reopened once its credit was refunded (409)", (lambda r: r[0] == 409 and "refund" in r[1].get("message", "").lower())(reopen(ADMIN, EF)))
+    check("a rent credit is removed only by reopening its bill (409)", pdel(ADMIN, [x for x in ledger(IVE)["payments"] if x["source"] == "RENT_CREDIT"][0]["id"])[0] == 409)
+    pdel(ADMIN, ledger(IVE)["payments"][-1]["id"])
+    check("after the refund entry is deleted the final bill reopens and the credit goes", reopen(ADMIN, EF)[0] == 200 and bal(IVE) == 0
+          and [x["source"] for x in ledger(IVE)["payments"]] == ["MANUAL"])
+    check("an invoice with payments keeps its bill from being reopened (409)", (lambda r: r[0] == 409 and "payment" in r[1].get("message", "").lower())(reopen(ADMIN, bills(ER)[0]["id"])))
+    check("finalised again: the credit is given again, once", fin(ADMIN, EF)[0] == 200 and bal(IVE) == -float(gross)
+          and len([x for x in ledger(IVE)["payments"] if x["source"] == "RENT_CREDIT"]) == 1)
+# return entered late, dated back across a month end: every month invoiced beyond it is credited
+if D45 + _dt.timedelta(days=1) <= mend(D45) and len(PS) == 2:
+    BD = onrent("DG-P11", 45, 800, hoursIncluded=None, extraHourRate=None, transportCharge=None)
+    check("both months invoiced", finall(BD) and len(bills(BD)) == 2)
+    ho(ADMIN, BD, "return", {**hbody, "at": ago(44), "hourMeter": 800, "fuelPercent": 80}); hphoto(ADMIN, BD, "return")
+    check("return dated back into the first month accepted", hdone(ADMIN, BD, "return")[0] == 200)
+    bb = bills(BD)
+    R44 = D45 + _dt.timedelta(days=1)
+    n0c = Dc(str(shr(85000, PS[0]))) - Dc(str(shr(85000, (D45, R44))))
+    g0 = n0c + (n0c * Dc("0.18")).quantize(Dc("0.01"), ROUND_HALF_UP)
+    g1 = Dc("85000") + Dc("15300")
+    check("both invoiced months stay, the final bill is for the two days on rent", [(b["periodFrom"], b["periodTo"], b["finalBill"], b["status"]) for b in bb]
+          == [(iso(D45), iso(PS[0][1]), False, "FINAL"), (iso(D45), iso(R44), True, "DRAFT"), (iso(PS[1][0]), iso(PS[1][1]), False, "FINAL")], bb)
+    check("credit preview covers the rest of the first month and the whole second month", float(bill(bb[1]["id"])[1]["bill"]["creditPreview"]) == float(g0 + g1), bill(bb[1]["id"])[1]["bill"])
+    check("two credits written, one per invoice; rent invoiced less credits equals rent for the days on rent", fin(ADMIN, bb[1]["id"])[0] == 200
+          and bal(bill(bb[0]["id"])[1]["invoice"]["id"]) == float(Dc(str(bb[0]["total"])) - g0) and bal(bill(bb[2]["id"])[1]["invoice"]["id"]) == 0
+          and abs(float(Dc(str(bb[0]["total"])) - g0) - float((lambda u: u + (u * Dc("0.18")).quantize(Dc("0.01"), ROUND_HALF_UP))(Dc(str(shr(85000, (D45, R44))))))) <= 0.011,
+          (ledger(bill(bb[0]["id"])[1]["invoice"]["id"]), ledger(bill(bb[2]["id"])[1]["invoice"]["id"])))
+    check("contract with credits closes", call("POST", f"/rentals/{BD}/close", ADMIN)[0] == 200)
+
 ok = sum(1 for r in results if r[0]); bad = [r for r in results if not r[0]]
 print(f"\n{ok}/{len(results)} checks passed")
 for r in bad: print("FAILED:", r[1], r[2])

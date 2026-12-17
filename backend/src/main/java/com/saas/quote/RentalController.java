@@ -38,6 +38,7 @@ public class RentalController {
     private final RentalReadingService readingService;
     private final RentalFuelEntryRepo fuelEntries;
     private final RentalBillService billService;
+    private final InvoicePaymentService payments;
 
     record Save(Long customerId, Long enquiryId, Long quotationId, Long gensetId, String siteAddress, String siteContact, String sitePhone,
                 LocalDate startDate, LocalDate expectedEndDate, String rentBasis, BigDecimal rentAmount, BigDecimal hoursIncluded,
@@ -50,7 +51,7 @@ public class RentalController {
                    String notes, BigDecimal openingHourMeter, LocalDate billedUpTo, BigDecimal billedUpToMeter) {}
     record BillingStart(LocalDate billedUpTo, BigDecimal billedUpToMeter) {}
     record OperatorCharge(BigDecimal operatorCharge) {}
-    record DepositSave(String type, BigDecimal amount, LocalDate date, String mode, String reference, String note) {}
+    record DepositSave(String type, BigDecimal amount, LocalDate date, String mode, String reference, String note, Long invoiceId) {}
     record Row(Long id, String refNo, String status, String statusLabel, Long customerId, String customerName, Long gensetId, String gensetCode,
                BigDecimal kva, LocalDate startDate, LocalDate expectedEndDate, String rentBasis, BigDecimal rentAmount, BigDecimal depositRequired,
                BigDecimal depositHeld) {}
@@ -265,6 +266,12 @@ public class RentalController {
         RentalStatus st = c.statusValue();
         if (st == RentalStatus.CLOSED) throw RentalService.conflict("This contract is closed.");
         if (st == RentalStatus.CANCELLED && !RentalDepositEntry.REFUNDED.equals(type)) throw RentalService.conflict("A cancelled contract can only refund the deposit it holds.");
+        if (in.invoiceId() != null && !RentalDepositEntry.ADJUSTED.equals(type)) throw bad("Only deposit that is kept (adjusted) can be set against an invoice");
+        if (RentalDepositEntry.REFUNDED.equals(type) && !me.admin()) {
+            List<String> open = billService.openItems(c);
+            if (!open.isEmpty()) throw RentalService.conflict("Before the deposit is given back, settle what is still open on this contract: " + String.join("; ", open)
+                    + ". Only an administrator can refund while these are open.");
+        }
         if (!RentalDepositEntry.RECEIVED.equals(type)) {
             BigDecimal held = service.depositHeld(c.getId());
             if (in.amount().compareTo(held) > 0) throw RentalService.conflict("Only Rs. " + held.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() + " of deposit is held on this contract.");
@@ -274,7 +281,8 @@ public class RentalController {
         e.setMode(GensetController.trim(in.mode(), 40)); e.setReference(GensetController.trim(in.reference(), 255)); e.setNote(GensetController.trim(in.note(), 600));
         e.setUserId(me.userId()); e.setUserName(me.name()); e.setAt(Instant.now());
         deposits.saveAndFlush(e);
-        audit.log(me, AppModule.RENTALS, "DEPOSIT", "RentalContract", c.getId(), c.getRefNo() + ": " + type.toLowerCase() + " Rs. " + in.amount().toPlainString());
+        String against = in.invoiceId() == null ? "" : " against " + quotations.findByIdAndOwnerId(payments.fromDeposit(me, c, e, in.invoiceId()).getQuotationId(), me.tenantId()).map(Quotation::getRefNo).orElse("invoice");
+        audit.log(me, AppModule.RENTALS, "DEPOSIT", "RentalContract", c.getId(), c.getRefNo() + ": " + type.toLowerCase() + " Rs. " + in.amount().toPlainString() + against);
         return detail(c, me);
     }
 
@@ -286,6 +294,7 @@ public class RentalController {
         if (c.statusValue() == RentalStatus.CLOSED) throw RentalService.conflict("This contract is closed.");
         if (RentalDepositEntry.RECEIVED.equals(e.getType()) && service.depositHeld(c.getId()).compareTo(e.getAmount()) < 0)
             throw RentalService.conflict("Money was adjusted or refunded against this receipt. Delete those entries first.");
+        payments.deleteForDeposit(e.getId());
         deposits.delete(e);
         deposits.flush();
         audit.log(me, AppModule.RENTALS, "DEPOSIT", "RentalContract", c.getId(), c.getRefNo() + ": deleted " + e.getType().toLowerCase() + " Rs. " + e.getAmount().toPlainString());

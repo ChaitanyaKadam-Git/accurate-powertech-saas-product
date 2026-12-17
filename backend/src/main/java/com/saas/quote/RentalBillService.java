@@ -42,6 +42,7 @@ public class RentalBillService {
     private final QuotationRepo quotations;
     private final AuditService audit;
     private final DocNumbering numbering;
+    private final InvoicePaymentService payments;
     private final DocTemplateService docTemplates;
     private final Clock clock;
     private final jakarta.persistence.EntityManager em;
@@ -468,6 +469,10 @@ public class RentalBillService {
         bills.saveAndFlush(b);
         for (RentalBillLine l : k.lines())
             if (l.getFuelEntryId() != null) fuel.findById(l.getFuelEntryId()).ifPresent(f -> { f.setBillId(b.getId()); fuel.save(f); });
+        if (b.isFinalBill())        // months invoiced beyond the return day: the unused days go back to the customer as a credit on that invoice
+            for (PlannedCredit pc : plannedCredits(x))
+                payments.credit(me, pc.invoice(), pc.gross(), "Rent credit, early return (" + pc.credit().days() + (pc.credit().days() == 1 ? " day" : " days")
+                        + ", " + pc.credit().unused().label() + "). Credit note to be issued by accounts.", b.getId());
         audit.log(me, AppModule.BILLING, "FINALISE", "RentalBill", b.getId(), c.getRefNo() + ", " + new Period(b.getPeriodFrom(), b.getPeriodTo()).label()
                 + (b.isFinalBill() ? " (final bill)" : "") + ": " + (inv == null ? "nothing to charge, no invoice" : inv.getRefNo() + ", Rs. " + inv.getTotal().setScale(2, RoundingMode.HALF_UP).toPlainString())
                 + (late ? ". Later reading used: " + reason : ""));
@@ -541,9 +546,12 @@ public class RentalBillService {
         for (RentalBill o : x.all()) if (!o.isDraft()) latest = o;
         if (latest == null || !latest.getId().equals(b.getId())) throw RentalService.conflict("Only the latest finalised bill of a contract can be reopened.");
         String ref = null;
+        if (b.isFinalBill()) payments.withdrawCredits(b.getId());
         if (b.getInvoiceId() != null) {
             Quotation inv = quotations.findByIdAndOwnerId(b.getInvoiceId(), b.getTenantId()).orElse(null);
             if (inv != null) {
+                if (payments.hasPayments(inv.getId()))
+                    throw RentalService.conflict("Payments or credits are recorded against " + inv.getRefNo() + ". They must be removed before its bill can be reopened.");
                 ref = inv.getRefNo();
                 numbering.retire(b.getTenantId(), ref, "Rent bill reopened: " + why, me.name());
                 quotations.delete(inv);
@@ -568,6 +576,25 @@ public class RentalBillService {
         long drafts = bills.findByContractIdOrderByPeriodFromAscFinalBillAscIdAsc(c.getId()).stream().filter(RentalBill::isDraft).count();
         if (drafts > 0) throw RentalService.conflict(drafts + (drafts == 1 ? " bill of this contract is" : " bills of this contract are")
                 + " still draft. Finalise the bills before closing the contract.");
+    }
+
+    /** What still stands open on a contract, in words: draft bills with something on them and invoices with a balance. */
+    public List<String> openItems(RentalContract c) {
+        List<String> out = new ArrayList<>();
+        if (c.statusValue() == RentalStatus.ON_RENT || c.statusValue() == RentalStatus.RETURNED) ensure(c);
+        Ctx x = load(c);
+        for (RentalBill b : x.all()) {
+            if (b.isDraft()) {
+                Calc k = recalc(b, x, false);
+                if (!k.lines().isEmpty()) out.add("draft bill for " + new Period(b.getPeriodFrom(), b.getPeriodTo()).label() + (b.isFinalBill() ? " (final bill)" : ""));
+            } else if (b.getInvoiceId() != null) {
+                Quotation inv = quotations.findByIdAndOwnerId(b.getInvoiceId(), b.getTenantId()).orElse(null);
+                if (inv == null) continue;
+                BigDecimal bal = payments.money(inv).balance();
+                if (bal.signum() > 0) out.add(inv.getRefNo() + " with Rs. " + bal.toPlainString() + " outstanding");
+            }
+        }
+        return out;
     }
 
     /** Dispatch and return values that a final bill was worked out from are frozen. */

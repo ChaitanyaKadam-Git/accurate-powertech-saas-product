@@ -67,6 +67,10 @@ public class Quotation {
     private List<QuoteSection> sections = new ArrayList<>();
 
     // computed, serialized to JSON
+    // tax invoices only, filled in when the document is read: what has been settled against it
+    @Transient @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY) private BigDecimal settled, balance;
+    @Transient @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY) private String payStatus;
+
     public BigDecimal getSubtotal() {
         return items.stream().map(QuoteItem::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
     }
