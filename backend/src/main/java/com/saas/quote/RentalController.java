@@ -37,6 +37,7 @@ public class RentalController {
     private final RentalHandoverService handovers;
     private final RentalReadingService readingService;
     private final RentalFuelEntryRepo fuelEntries;
+    private final RentalBillService billService;
 
     record Save(Long customerId, Long enquiryId, Long quotationId, Long gensetId, String siteAddress, String siteContact, String sitePhone,
                 LocalDate startDate, LocalDate expectedEndDate, String rentBasis, BigDecimal rentAmount, BigDecimal hoursIncluded,
@@ -57,7 +58,7 @@ public class RentalController {
     record Detail(RentalContract contract, Customer customer, GensetUnit genset, String statusLabel, BigDecimal depositHeld,
                   List<RentalDepositEntry> deposits, RentalHandoverService.View dispatch, RentalHandoverService.View returned, List<RentalContractPhoto> photos, Ref quotationRef,
                   Ref enquiryRef, List<String> actions, List<RentalReadingService.ReadingView> readings,
-                  List<RentalFuelEntry> fuelEntries) {}
+                  List<RentalFuelEntry> fuelEntries, List<RentalBillService.Row> bills) {}
 
     // ------------------------------------------------------------------ read
     @GetMapping @Requires(module = AppModule.RENTALS, right = Right.VIEW)
@@ -152,7 +153,8 @@ public class RentalController {
         RentalContract oc = service.lock(d.contract().getId(), me);
         oc.setBilledUpTo(upTo);
         oc.setBilledUpToMeter(in.billedUpToMeter());
-        repo.save(oc);
+        repo.saveAndFlush(oc);
+        billService.ensure(oc);
         return detail(service.find(d.contract().getId(), me), me);
     }
 
@@ -195,7 +197,9 @@ public class RentalController {
         c.setUpdatedAt(Instant.now());
         audit.log(me, AppModule.RENTALS, "BILLING_START", "RentalContract", c.getId(), c.getRefNo() + ": billed outside up to " + in.billedUpTo()
                 + ", hour meter " + in.billedUpToMeter().toPlainString());
-        return detail(repo.save(c), me);
+        repo.saveAndFlush(c);
+        billService.ensure(c);
+        return detail(c, me);
     }
 
     private static void checkBillingStart(LocalDate upTo, BigDecimal meter, LocalDate dispatched, BigDecimal dispatchMeter) {
@@ -321,7 +325,8 @@ public class RentalController {
         return new Detail(c, cu, g, c.statusValue().label, service.depositHeld(c.getId()), deposits.findByContractIdOrderByIdAsc(c.getId()),
                 handovers.view(c.getId(), RentalHandover.DISPATCH), handovers.view(c.getId(), RentalHandover.RETURN),
                 photos.findByContractIdOrderByIdAsc(c.getId()), qr, er, actions(c), readingService.views(c),
-                fuelEntries.findByContractIdOrderByEntryDateAscIdAsc(c.getId()));
+                fuelEntries.findByContractIdOrderByEntryDateAscIdAsc(c.getId()),
+                me.can(AppModule.BILLING, Right.VIEW) ? billService.list(me, null, c.getId()) : List.of());
     }
 
     /** What can be done to the contract in its current status (the screen shows exactly these buttons). */

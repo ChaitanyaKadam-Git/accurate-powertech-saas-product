@@ -1351,6 +1351,126 @@ check("another company cannot delete the fill (404)", fdel(OTHER_T, FU, f0["id"]
 s, _ = fuel(PRIYA, FU, entryDate=day(3), litres=10, rate=91)
 check("author deletes own fill", s == 200 and fdel(PRIYA, FU, fills(FU)[-1]["id"])[0] in (200, 204) and len(fills(FU)) == 2)
 
+print("\n== Rent bills (drafts)")
+import calendar
+from decimal import Decimal as Dc, ROUND_HALF_UP
+mend = lambda d: d.replace(day=calendar.monthrange(d.year, d.month)[1])
+def pers(start, through):
+    """Billing periods: from start to its month end, then calendar months, the last one cut at through."""
+    out, f = [], start
+    while f <= through:
+        e = mend(f); out.append((f, min(e, through))); f = e + _dt.timedelta(days=1)
+    return out
+pdays = lambda p: (p[1] - p[0]).days + 1
+pfull = lambda p: p[0].day == 1 and p[1] == mend(p[0])
+shr = lambda monthly, p: float(Dc(monthly) if pfull(p) else (Dc(monthly) * pdays(p) / mend(p[0]).day).quantize(Dc("0.01"), ROUND_HALF_UP))
+inc_h = lambda hours, p: Dc(hours) if pfull(p) else (Dc(hours) * pdays(p) / mend(p[0]).day).quantize(Dc("0.1"), ROUND_HALF_UP)
+at10 = lambda d: _dt.datetime.combine(d, _dt.time(10, 0)).isoformat()
+bills = lambda cid, t=None: call("GET", "/billing/bills", t or ADMIN, params={"contractId": cid})[1]
+bill = lambda bid, t=None: call("GET", f"/billing/bills/{bid}", t or ADMIN)
+kinds = lambda v: [l["kind"] for l in v["lines"]]
+ln = lambda v, kind: [l for l in v["lines"] if l["kind"] == kind]
+prep = lambda t: call("POST", "/billing/prepare", t)
+grant("vikram@accuratepowertech.local", ["BILLING:VIEW"])
+grant("sneha@accuratepowertech.local", ["BILLING:VIEW", "BILLING:CREATE"])
+BILLER = SNEHA
+gid.update({g["code"]: g["id"] for g in [mkg("DG-P7"), mkg("DG-P8"), mkg("DG-P9"), mkg("DG-P10"), mkg("DG-P11"), mkg("DG-P12")]})
+D45 = td - _dt.timedelta(days=45)
+PS = pers(D45, mend(td)); E0 = PS[0][1]
+BL = onrent("DG-P4", 45, 1000, fuelBy="OWNER")
+blref = rget(BL)["contract"]["refNo"]
+bl = bills(BL)
+check("dispatch makes a draft bill for every period so far", [(b["periodFrom"], b["periodTo"], b["status"], b["finalBill"]) for b in bl]
+      == [(iso(x), iso(y), "DRAFT", False) for x, y in PS], bl)
+s, v0 = bill(bl[0]["id"])
+check("first bill: rent for the first period and the transport charge", s == 200 and kinds(v0) == ["RENT", "TRANSPORT"]
+      and float(v0["lines"][0]["amount"]) == shr(85000, PS[0]) and float(v0["lines"][1]["amount"]) == 12000 and v0["missingReading"] is None, v0)
+check("first line names the period, the genset and the contract", s == 200 and "DG-P4" in v0["lines"][0]["description"] and blref in v0["lines"][0]["description"]
+      and str(PS[0][1].year) in v0["lines"][0]["description"], v0["lines"][0] if s == 200 else v0)
+sub0 = Dc(str(v0["bill"]["subtotal"]))
+check("bill shows GST at the company's rate and the total", float(v0["gst"]) == float((sub0 * Dc("0.18")).quantize(Dc("0.01"), ROUND_HALF_UP))
+      and float(v0["total"]) == float(sub0 + (sub0 * Dc("0.18")).quantize(Dc("0.01"), ROUND_HALF_UP)) and v0["contractRef"] == blref and v0["customerName"] == cmetro["name"], v0)
+s, v1 = bill(bl[1]["id"])
+check("second bill waits for the month-end reading and names the genset", s == 200 and "DG-P4" in (v1["missingReading"] or "") and not ln(v1, "EXTRA_HOURS")
+      and float(ln(v1, "RENT")[0]["amount"]) == shr(85000, PS[1]) and not ln(v1, "TRANSPORT") and bills(BL)[1]["missingReading"] is True, v1)
+rd(PRIYA, BL, takenAt=at10(E0 + _dt.timedelta(days=1)), hourMeter=1400)
+v1 = bill(bl[1]["id"])[1]
+inc0 = inc_h(300, PS[0]); ext0 = max(Dc(0), Dc(400) - inc0)
+check("a reading near the month end closes the period: hours run, included and extra", v1["missingReading"] is None and float(v1["bill"]["hoursRun"]) == 400
+      and float(v1["bill"]["hoursIncluded"]) == float(inc0) and float(v1["bill"]["extraHours"]) == float(ext0) and float(v1["bill"]["openingMeter"]) == 1000
+      and float(v1["bill"]["closingMeter"]) == 1400 and float(ln(v1, "EXTRA_HOURS")[0]["amount"]) == float(ext0 * 250), (v1, inc0, ext0))
+fuel(PRIYA, BL, entryDate=iso(D45), litres=45.25, rate=92.37)
+v1 = bill(bl[1]["id"])[1]
+check("diesel of the period before is charged, rounded to paise; not on the first bill", float(ln(v1, "DIESEL")[0]["amount"]) == 4179.74 and not ln(bill(bl[0]["id"])[1], "DIESEL"), v1)
+check("deleting the reading takes the running hours off the draft again (diesel stays)", rdel(PRIYA, BL, readings(BL)[0]["id"])[0] in (200, 204)
+      and (lambda v: "DG-P4" in (v["missingReading"] or "") and not ln(v, "EXTRA_HOURS") and len(ln(v, "DIESEL")) == 1)(bill(bl[1]["id"])[1]))
+rd(PRIYA, BL, takenAt=at10(E0 + _dt.timedelta(days=1)), hourMeter=1400)
+B1 = bl[1]["id"]
+ol = lambda t, bid, body: call("POST", f"/billing/bills/{bid}/lines", t, body)
+other = {"description": "Cable hire, 20 m", "qty": 2, "uom": "nos", "rate": 750}
+check("BILLING:VIEW alone cannot add a line (403)", ol(VIKRAM, B1, other)[0] == 403)
+check("a line needs a description", msg(ol(BILLER, B1, {**other, "description": " "}), "Description"))
+check("a line needs a quantity above zero", msg(ol(BILLER, B1, {**other, "qty": 0}), "Quantity"))
+check("a line needs a rate", msg(ol(BILLER, B1, {**other, "rate": 0}), "Rate"))
+subb = float(bill(B1)[1]["bill"]["subtotal"])
+s, v = ol(BILLER, B1, other)
+OL = ln(v, "OTHER")[0]["id"] if s == 200 else None
+check("other line added after the calculated lines; subtotal follows", s == 200 and v["lines"][-1]["kind"] == "OTHER" and float(v["lines"][-1]["amount"]) == 1500
+      and round(float(v["bill"]["subtotal"]) - subb, 2) == 1500, (s, v))
+s, v = call("PUT", f"/billing/bills/{B1}/lines/{OL}", BILLER, {"description": "Goodwill discount", "qty": 1, "uom": "lot", "rate": -500})
+check("other line edited; a negative rate is a discount", s == 200 and float(ln(v, "OTHER")[0]["amount"]) == -500 and round(float(v["bill"]["subtotal"]) - subb, 2) == -500, (s, v))
+check("other line survives recalculation", (lambda v: len(ln(v, "OTHER")) == 1 and ln(v, "OTHER")[0]["id"] == OL and v["lines"][-1]["kind"] == "OTHER")(bill(B1)[1]))
+check("a calculated line cannot be edited or deleted", call("DELETE", f"/billing/bills/{B1}/lines/{ln(bill(B1)[1], 'RENT')[0]['id']}", BILLER)[0] in (400, 409))
+check("other line deleted", call("DELETE", f"/billing/bills/{B1}/lines/{OL}", BILLER)[0] == 200 and not ln(bill(B1)[1], "OTHER"))
+check("no BILLING right: bills refused (403)", call("GET", "/billing/bills", PRIYA)[0] == 403 and bill(B1, PRIYA)[0] == 403)
+check("another company cannot open our bill (404) and sees none of ours", bill(B1, OTHER_T)[0] == 404 and bills(BL, OTHER_T) == [])
+check("BILLING:VIEW opens the bill and sees every draft", bill(B1, VIKRAM)[0] == 200 and {b["id"] for b in bl} <= {b["id"] for b in call("GET", "/billing/bills", VIKRAM, params={"status": "DRAFT"})[1]})
+check("contract page lists its bills for a billing user only", len(rget(BL)["bills"]) == len(PS) and call("GET", f"/rentals/{BL}", PRIYA)[1]["bills"] == [])
+# day basis: nothing ahead, a bill once the period has ended
+DY = onrent("DG-P6", 45, 200, rentBasis="DAY", rentAmount=3000, hoursIncluded=8, extraHourRate=250, operatorCharge=500)
+ended = [x for x in pers(D45, td) if x[1] < td]
+check("day basis: no bill at dispatch", bills(DY) == [])
+check("prepare bills needs BILLING:CREATE (403)", prep(VIKRAM)[0] == 403)
+s, pr = prep(BILLER)
+dyb = bills(DY)
+check("prepare makes the day-basis bills of the periods that have ended", s == 200 and pr["created"] >= len(ended) and [(b["periodFrom"], b["periodTo"]) for b in dyb]
+      == [(iso(x), iso(y)) for x, y in ended], (s, pr, dyb))
+check("prepare twice makes nothing new", prep(BILLER)[1]["created"] == 0 and len(bills(DY)) == len(ended) and len(bills(BL)) == len(PS))
+vd = bill(dyb[0]["id"])[1]
+check("day-basis bill: rate per day, operator per day, transport once, usage of its own period awaited", kinds(vd) == ["RENT", "OPERATOR", "TRANSPORT"]
+      and float(vd["lines"][0]["qty"]) == pdays(ended[0]) and float(vd["lines"][0]["amount"]) == 3000 * pdays(ended[0])
+      and float(vd["lines"][1]["amount"]) == 500 * pdays(ended[0]) and "DG-P6" in (vd["missingReading"] or ""), vd)
+# rent already billed by hand up to a day: billing starts the day after, from that meter, without transport
+ob = bills(OP2)
+check("opening entry bills from the day after its billed-up-to date, no transport", len(ob) == 1 and ob[0]["periodFrom"] == iso(td.replace(day=1))
+      and kinds(bill(ob[0]["id"])[1]) == ["RENT", "OPERATOR"] and float(bill(ob[0]["id"])[1]["bill"]["subtotal"]) == 94000, ob)
+BS = onrent("DG-P7", 45, 700)
+check("billing start moved to the end of the dispatch month drops the first draft and the transport line", bs(ADMIN, BS, {"billedUpTo": iso(E0), "billedUpToMeter": 950})[0] == 200
+      and [b["periodFrom"] for b in bills(BS)] == [iso(x) for x, _ in PS[1:]] and kinds(bill(bills(BS)[0]["id"])[1]) == ["RENT"], bills(BS))
+# return: the open month is cut to the return day and the final bill appears
+RB = onrent("DG-P5", 45, 3000)
+rd(PRIYA, RB, takenAt=at10(E0 + _dt.timedelta(days=1)), hourMeter=3100)
+ho(ADMIN, RB, "return", {**hbody, "at": ago(0), "hourMeter": 3200, "fuelPercent": 40}); hphoto(ADMIN, RB, "return")
+check("return completed on a billed contract", hdone(ADMIN, RB, "return")[0] == 200)
+rb = bills(RB)
+PR = pers(D45, td)
+check("return cuts the open month to the return day and adds the final bill", [(b["periodFrom"], b["periodTo"], b["finalBill"]) for b in rb]
+      == [(iso(x), iso(y), False) for x, y in PR] + [(iso(PR[-1][0]), iso(td), True)], rb)
+vl = bill(rb[-2]["id"])[1]; vf = bill(rb[-1]["id"])[1]
+check("rent of the last month is for the days up to the return", float(ln(vl, "RENT")[0]["amount"]) == shr(85000, PR[-1]), vl)
+short = [l for l in ln(vf, "OTHER") if "Diesel short" in l["description"]]
+check("final bill: no rent ahead; diesel shortfall suggested without a rate", not ln(vf, "RENT") and not ln(vf, "TRANSPORT") and len(short) == 1
+      and float(short[0]["qty"]) == 48 and float(short[0]["amount"]) == 0, vf)
+if len(PR) == 2:
+    check("final bill charges the running hours of the last days, from the last month-end reading to the return", float(vf["bill"]["hoursRun"]) == 100
+          and float(vf["bill"]["openingMeter"]) == 3100 and float(vf["bill"]["closingMeter"]) == 3200 and vf["missingReading"] is None, vf)
+ho(ADMIN, BS, "return", {**hbody, "at": ago(0), "hourMeter": 1000, "fuelPercent": 80}); hphoto(ADMIN, BS, "return"); hdone(ADMIN, BS, "return")
+vfs = bill(bills(BS)[-1]["id"])[1]
+if len(PR) == 2:
+    check("usage after a billing start counts from the billed-up-to meter", vfs["bill"]["finalBill"] is True and float(vfs["bill"]["openingMeter"]) == 950
+          and float(vfs["bill"]["hoursRun"]) == 50, vfs)
+check("no shortfall line when the tank came back as full as it left", not ln(vfs, "OTHER"), vfs)
+
 ok = sum(1 for r in results if r[0]); bad = [r for r in results if not r[0]]
 print(f"\n{ok}/{len(results)} checks passed")
 for r in bad: print("FAILED:", r[1], r[2])

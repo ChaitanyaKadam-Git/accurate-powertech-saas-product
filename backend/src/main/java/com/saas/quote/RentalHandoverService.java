@@ -23,6 +23,7 @@ public class RentalHandoverService {
 
     private final RentalService rentals;
     private final RentalReadingService readingService;
+    private final RentalBillService bills;
     private final RentalContractRepo contracts;
     private final RentalHandoverRepo handovers;
     private final RentalHandoverPhotoRepo photos;
@@ -93,6 +94,7 @@ public class RentalHandoverService {
         handovers.saveAndFlush(h);
         if (correction) {
             followMeter(me, c, kind, oldMeter, in.hourMeter());
+            bills.ensure(c);                  // a corrected date can move the billing periods
             audit.log(me, AppModule.RENTALS, "CORRECT", "RentalContract", c.getId(), c.getRefNo() + " " + kind.toLowerCase() + ": hour meter "
                     + num(oldMeter) + " -> " + num(in.hourMeter()) + ", fuel " + oldFuel + "% -> " + in.fuelPercent() + "%");
         }
@@ -189,6 +191,7 @@ public class RentalHandoverService {
         c.setUpdatedAt(Instant.now());
         handovers.save(h);
         contracts.saveAndFlush(c);
+        if (dispatch) bills.onDispatch(c); else bills.onReturn(c);
         audit.log(me, AppModule.RENTALS, dispatch ? "DISPATCH" : "RETURN", "RentalContract", c.getId(), c.getRefNo() + ": " + g.getCode()
                 + ", hour meter " + num(h.getHourMeter()) + ", fuel " + h.getFuelPercent() + "%");
     }
