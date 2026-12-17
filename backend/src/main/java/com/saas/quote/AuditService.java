@@ -15,6 +15,11 @@ public class AuditService {
         write(me.tenantId(), me.userId(), me.name(), module.name(), action, entityType, entityId, detail);
     }
 
+    /** Something the software did on its own (the daily billing job): no person, no request. */
+    public void logSystem(Long tenantId, AppModule module, String action, String detail) {
+        write(tenantId, null, "System", module.name(), action, null, null, detail);
+    }
+
     /** Sign-in events and failures: committed on their own so they survive the request failing. */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void logAuth(Long tenantId, Long userId, String userName, String action, String detail) {

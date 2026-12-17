@@ -19,6 +19,8 @@ export const routes: Routes = [
       { path: 'rentals/new', loadComponent: () => import('./rental-detail.component').then(m => m.RentalDetailComponent), canActivate: [permGuard('RENTALS', 'CREATE')] },
       { path: 'rentals/:id', loadComponent: () => import('./rental-detail.component').then(m => m.RentalDetailComponent), canActivate: [permGuard('RENTALS', 'VIEW')] },
       { path: 'rentals', loadComponent: () => import('./rentals.component').then(m => m.RentalsComponent), canActivate: [permGuard('RENTALS', 'VIEW')] },
+      { path: 'billing', loadComponent: () => import('./billing.component').then(m => m.BillingComponent), canActivate: [permGuard('BILLING', 'VIEW')] },
+      { path: 'billing/bills/:id', loadComponent: () => import('./bill-detail.component').then(m => m.BillDetailComponent), canActivate: [permGuard('BILLING', 'VIEW')] },
       { path: 'customers/:id', loadComponent: () => import('./customer-detail.component').then(m => m.CustomerDetailComponent), canActivate: [permGuard('CUSTOMERS', 'VIEW')] },
       { path: 'customers', loadComponent: () => import('./customers.component').then(m => m.CustomersComponent), canActivate: [permGuard('CUSTOMERS', 'VIEW')] },
       { path: 'fleet/:id', loadComponent: () => import('./genset-detail.component').then(m => m.GensetDetailComponent), canActivate: [permGuard('FLEET', 'VIEW')] },

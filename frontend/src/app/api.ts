@@ -79,11 +79,13 @@ export interface Quote {
   coverImageKey: string; signatoryName: string; signatoryTitle: string; signatoryPhone: string; signatoryEmail: string;
   items: Item[];
 }
-export interface Summary { id: number; docType: string; sourceId?: number | null; businessLine: string; enquiryId?: number | null; customerId?: number | null; customerCode?: string | null; refNo: string; clientName: string; projectLocation: string; quoteDate: string; total: number; createdBy: string; rental?: boolean; }
+export interface Summary { id: number; docType: string; sourceId?: number | null; businessLine: string; enquiryId?: number | null; customerId?: number | null; customerCode?: string | null; refNo: string; clientName: string; projectLocation: string; quoteDate: string; total: number; createdBy: string; rental?: boolean;
+  rentalBillId?: number | null; settled?: number | null; balance?: number | null; payStatus?: string | null; }
 export interface Section { id: number; sectionKey: string; businessLine?: string; title: string; content: string; }
 export interface Company {
   companyName: string; address: string; logoKey: string | null; coverImageKey: string | null; diagramImageKey: string | null;
   signatoryName: string; signatoryTitle: string; signatoryPhone: string; signatoryEmail: string; gstin?: string;
+  rentGstPercent?: number | null; rentSacCode?: string | null; invoiceCreditDays?: number | null; duesFromDate?: string | null;
 }
 export interface Customer {
   id?: number; code?: string; name: string; contactPerson: string; phone: string; email: string; gstin: string;
@@ -121,7 +123,7 @@ export interface RentalContract {
   rentBasis: string; rentAmount: number | null; hoursIncluded: number | null; extraHourRate: number | null; fuelBy: string;
   depositRequired: number | null; transportCharge: number | null; operatorCharge: number | null; signedOn: string | null; notes: string | null;
   status?: string; openingEntry?: boolean; overrideReason?: string | null; overrideBy?: string | null; createdAt?: string; updatedAt?: string;
-  openingHourMeter?: number | null;
+  openingHourMeter?: number | null; billedUpTo?: string | null; billedUpToMeter?: number | null;
 }
 export interface RentalRow {
   id: number; refNo: string; status: string; statusLabel: string; customerId: number; customerName: string; gensetId: number | null;
@@ -140,6 +142,75 @@ export interface RentalDetail {
   contract: RentalContract; customer: Customer | null; genset: Genset | null; statusLabel: string; depositHeld: number; deposits: DepositEntry[];
   dispatch: Handover | null; returned: Handover | null; photos: PhotoItem[]; quotationRef: { id: number; refNo: string } | null;
   enquiryRef: { id: number; refNo: string } | null; actions: string[];
+  readings: Reading[]; fuelEntries: FuelEntry[]; bills: BillSummary[];
+}
+/** A hour-meter reading taken at the customer's site. locked: a final bill was worked out from it. */
+export interface Reading {
+  id: number; takenAt: string; hourMeter: number; fuelPercent: number | null; imageKey: string | null; note: string | null; meterChange: boolean;
+  oldMeterFinal: number | null; meterChangeReason: string | null; userId: number | null; userName: string | null; hoursSincePrevious: number | null; locked: boolean;
+}
+export interface ReadingIn { takenAt: string; hourMeter: number | null; fuelPercent: number | null; note: string; meterChange: boolean; oldMeterFinal: number | null; meterChangeReason: string; }
+/** Diesel we filled on a contract where we supply it. locked: already charged on a final bill. */
+export interface FuelEntry { id: number; entryDate: string; litres: number; rate: number; amount: number; note: string | null; imageKey: string | null; userId: number | null; userName: string | null; locked: boolean; }
+export interface InvoiceRef { id: number; refNo: string; }
+/** One rent bill in a list. balance and payStatus are those of its tax invoice, once it has one. */
+export interface BillSummary {
+  id: number; contractId: number; contractRef: string; customerName: string; gensetCode: string | null; periodFrom: string; periodTo: string; finalBill: boolean;
+  status: string; subtotal: number; total: number; missingReading: boolean; invoice: InvoiceRef | null; balance: number | null; payStatus: string | null;
+}
+export interface BillLine { id: number; position: number; kind: string; description: string; qty: number; uom: string | null; rate: number | null; amount: number; fuelEntryId: number | null; }
+export interface Bill {
+  id: number; contractId: number; periodFrom: string; periodTo: string; finalBill: boolean; status: string; usageFrom: string | null; usageTo: string | null;
+  openingMeter: number | null; closingMeter: number | null; hoursRun: number | null; hoursIncluded: number | null; extraHours: number | null;
+  lateReadingReason: string | null; creditPreview: number | null; invoiceId: number | null; subtotal: number; finalisedBy: string | null; finalisedAt: string | null;
+}
+export interface BillView {
+  bill: Bill; lines: BillLine[]; contractRef: string; contractId: number; customerName: string; gensetLabel: string; missingReading: string | null;
+  gstPercent: number; gst: number; total: number; invoice: InvoiceRef | null; actions: string[];
+}
+export interface BillLineIn { description: string; qty: number | null; uom: string; rate: number | null; }
+/** What is settled on a tax invoice. status: UNPAID, PART, PAID, or CREDIT when the customer is owed money on it. */
+export interface InvoiceMoney { total: number; settled: number; balance: number; status: string; daysOverdue: number; }
+export interface InvoicePayment {
+  id: number; quotationId: number; customerId: number | null; payDate: string; amount: number; tdsAmount: number; mode: string | null; reference: string | null;
+  note: string | null; source: string; userName: string | null; createdAt: string;
+}
+export interface InvoiceLedger {
+  invoiceId: number; refNo: string; date: string; dueDate: string | null; customerId: number | null; clientName: string; rentInvoice: boolean; money: InvoiceMoney;
+  payments: InvoicePayment[];
+}
+export interface PaymentIn { date: string | null; amount: number | null; tdsAmount: number | null; mode: string; reference: string; note: string; }
+export interface PaymentRow {
+  id: number; invoiceId: number; invoiceRef: string; rentInvoice: boolean; customerId: number | null; customerName: string; date: string; amount: number;
+  tdsAmount: number; mode: string | null; reference: string | null; note: string | null; source: string; userName: string | null;
+}
+export interface DueRow {
+  invoiceId: number; refNo: string; date: string; dueDate: string | null; customerId: number | null; customerName: string; billId: number | null; contractId: number | null;
+  contractRef: string | null; rentInvoice: boolean; total: number; settled: number; balance: number; daysOverdue: number;
+}
+export interface Dues {
+  rows: DueRow[]; totalBalance: number; credit: number; duesFromDate: string | null;
+  buckets: { notDue: number; d1_30: number; d31_60: number; d61_90: number; over90: number };
+}
+export interface BillingContractRef { contractId: number; contractRef: string; customerName: string; gensetCode: string; lastReading: string | null; days: number | null; }
+export interface BillingTodo { drafts: BillSummary[]; readingsOverdue: BillingContractRef[]; billingStartMissing: BillingContractRef[]; }
+export interface BillingTiles { draftBills: number; overdueAmount: number; readingsOverdue: number; }
+export interface StatementLine { date: string; kind: string; ref: string; description: string; debit: number | null; credit: number | null; tds: number | null; balance: number; }
+export interface CustomerStatement { customerId: number; customerName: string; from: string; to: string; opening: number; rows: StatementLine[]; closing: number; depositHeld: number; }
+export interface RentInvoice {
+  id: number; refNo: string; date: string; dueDate: string | null; customerId: number | null; clientName: string; projectLocation: string | null; gstPercent: number;
+  subtotal: number; gst: number; total: number; billId: number; contractId: number | null; contractRef: string | null;
+  items: { description: string; detail: string | null; sac: string | null; qty: number; uom: string | null; rate: number; amount: number }[];
+}
+export const PAY_MODES = ['Bank transfer', 'UPI', 'Cheque', 'Cash'];
+export function payBadge(status?: string | null) { return status === 'PAID' ? 'ok' : status === 'PART' ? 'warn' : status === 'CREDIT' ? 'info' : status === 'UNPAID' ? 'off' : ''; }
+export function payLabel(status?: string | null) { return status === 'PAID' ? 'Paid' : status === 'PART' ? 'Part paid' : status === 'CREDIT' ? 'In credit' : status === 'UNPAID' ? 'Unpaid' : ''; }
+export function payEntryLabel(source: string) { return source === 'DEPOSIT' ? 'From deposit' : source === 'RENT_CREDIT' ? 'Rent credit' : source === 'REFUND' ? 'Refund' : 'Payment'; }
+/** "1-31 Dec 2026" or "16 Dec 2026 - 15 Jan 2027". */
+export function periodLabel(from: string, to: string) {
+  const f = new Date(from + 'T00:00:00'), t = new Date(to + 'T00:00:00'), m = (d: Date) => d.toLocaleString('en-GB', { month: 'short' });
+  if (f.getFullYear() === t.getFullYear() && f.getMonth() === t.getMonth()) return (f.getDate() === t.getDate() ? `${f.getDate()}` : `${f.getDate()}-${t.getDate()}`) + ` ${m(t)} ${t.getFullYear()}`;
+  return `${f.getDate()} ${m(f)} ${f.getFullYear()} - ${t.getDate()} ${m(t)} ${t.getFullYear()}`;
 }
 export const RENTAL_STATUSES = [
   { key: 'DRAFT', label: 'Draft' }, { key: 'CONFIRMED', label: 'Confirmed' }, { key: 'ON_RENT', label: 'On rent' },
@@ -268,7 +339,7 @@ export class Api {
   rentalAction(id: number, action: 'confirm' | 'cancel' | 'close') { return this.http.post<RentalDetail>(`/api/rentals/${id}/${action}`, {}); }
   swapRentalGenset(id: number, gensetId: number) { return this.http.post<RentalDetail>(`/api/rentals/${id}/swap`, { gensetId }); }
   deleteRental(id: number) { return this.http.delete(`/api/rentals/${id}`); }
-  addRentalDeposit(id: number, e: { type: string; amount: number | null; date: string | null; mode: string; reference: string; note: string }) { return this.http.post<RentalDetail>(`/api/rentals/${id}/deposits`, e); }
+  addRentalDeposit(id: number, e: { type: string; amount: number | null; date: string | null; mode: string; reference: string; note: string; invoiceId?: number | null }) { return this.http.post<RentalDetail>(`/api/rentals/${id}/deposits`, e); }
   deleteRentalDeposit(id: number, entryId: number) { return this.http.delete<RentalDetail>(`/api/rentals/${id}/deposits/${entryId}`); }
   addRentalPhoto(id: number, file: File) { const fd = new FormData(); fd.append('file', file); return this.http.post<RentalDetail>(`/api/rentals/${id}/photos`, fd); }
   deleteRentalPhoto(id: number, photoId: number) { return this.http.delete<RentalDetail>(`/api/rentals/${id}/photos/${photoId}`); }
@@ -281,10 +352,63 @@ export class Api {
   }
   deleteHandoverPhoto(id: number, kind: string, photoId: number) { return this.http.delete<RentalDetail>(`/api/rentals/${id}/handovers/${kind}/photos/${photoId}`); }
   /** Opens the printable dispatch / return sheet in a new tab. */
+  // ---- readings, diesel, rent bills, payments
+  addReading(id: number, r: ReadingIn, file: File | null) {
+    const fd = new FormData();
+    fd.append('takenAt', r.takenAt.length === 16 ? r.takenAt + ':00' : r.takenAt);
+    if (r.hourMeter != null) fd.append('hourMeter', String(r.hourMeter));
+    if (r.fuelPercent != null) fd.append('fuelPercent', String(r.fuelPercent));
+    if (r.note) fd.append('note', r.note);
+    if (r.meterChange) {
+      fd.append('meterChange', 'true');
+      if (r.oldMeterFinal != null) fd.append('oldMeterFinal', String(r.oldMeterFinal));
+      if (r.meterChangeReason) fd.append('meterChangeReason', r.meterChangeReason);
+    }
+    if (file) fd.append('file', file);
+    return this.http.post<Reading[]>(`/api/rentals/${id}/readings`, fd);
+  }
+  deleteReading(id: number, readingId: number) { return this.http.delete<Reading[]>(`/api/rentals/${id}/readings/${readingId}`); }
+  addFuel(id: number, e: { entryDate: string; litres: number | null; rate: number | null; note: string }, file: File | null) {
+    const fd = new FormData();
+    if (e.entryDate) fd.append('entryDate', e.entryDate);
+    if (e.litres != null) fd.append('litres', String(e.litres));
+    if (e.rate != null) fd.append('rate', String(e.rate));
+    if (e.note) fd.append('note', e.note);
+    if (file) fd.append('file', file);
+    return this.http.post<FuelEntry[]>(`/api/rentals/${id}/fuel`, fd);
+  }
+  deleteFuel(id: number, entryId: number) { return this.http.delete<FuelEntry[]>(`/api/rentals/${id}/fuel/${entryId}`); }
+  setBillingStart(id: number, billedUpTo: string, billedUpToMeter: number | null) { return this.http.put<RentalDetail>(`/api/rentals/${id}/billing-start`, { billedUpTo, billedUpToMeter }); }
+  setOperatorCharge(id: number, operatorCharge: number | null) { return this.http.put<RentalDetail>(`/api/rentals/${id}/operator-charge`, { operatorCharge }); }
+  bills(params: Record<string, string> = {}) { return this.http.get<BillSummary[]>('/api/billing/bills', { params }); }
+  bill(id: number) { return this.http.get<BillView>(`/api/billing/bills/${id}`); }
+  prepareBills() { return this.http.post<{ created: number }>('/api/billing/prepare', {}); }
+  finaliseBill(id: number, lateReadingReason: string | null) { return this.http.post<BillView>(`/api/billing/bills/${id}/finalise`, { lateReadingReason }); }
+  reopenBill(id: number, reason: string) { return this.http.post<BillView>(`/api/billing/bills/${id}/reopen`, { reason }); }
+  addBillLine(id: number, l: BillLineIn) { return this.http.post<BillView>(`/api/billing/bills/${id}/lines`, l); }
+  updateBillLine(id: number, lineId: number, l: BillLineIn) { return this.http.put<BillView>(`/api/billing/bills/${id}/lines/${lineId}`, l); }
+  deleteBillLine(id: number, lineId: number) { return this.http.delete<BillView>(`/api/billing/bills/${id}/lines/${lineId}`); }
+  rentInvoice(id: number) { return this.http.get<RentInvoice>(`/api/billing/invoices/${id}`); }
+  rentInvoicePdf(id: number, refNo: string, inline: boolean) {
+    if (inline) this.openPdf(`/api/billing/invoices/${id}/pdf`, { inline: 'true' }); else this.saveBlob(`/api/billing/invoices/${id}/pdf`, refNo.replace(/[^A-Za-z0-9_-]/g, '_') + '.pdf');
+  }
+  invoiceLedger(id: number) { return this.http.get<InvoiceLedger>(`/api/billing/invoices/${id}/payments`); }
+  payInvoice(id: number, p: PaymentIn) { return this.http.post<InvoiceLedger>(`/api/billing/invoices/${id}/payments`, p); }
+  refundInvoice(id: number, p: PaymentIn) { return this.http.post<InvoiceLedger>(`/api/billing/invoices/${id}/refunds`, p); }
+  payments(params: Record<string, string> = {}) { return this.http.get<PaymentRow[]>('/api/billing/payments', { params }); }
+  deletePayment(id: number) { return this.http.delete(`/api/billing/payments/${id}`); }
+  dues(params: Record<string, string> = {}) { return this.http.get<Dues>('/api/billing/dues', { params }); }
+  billingTodo() { return this.http.get<BillingTodo>('/api/billing/todo'); }
+  billingTiles() { return this.http.get<BillingTiles>('/api/dashboard/billing'); }
+  customerStatement(id: number, params: Record<string, string> = {}) { return this.http.get<CustomerStatement>(`/api/customers/${id}/statement`, { params }); }
+  customerStatementPdf(id: number, code: string, params: Record<string, string>, inline: boolean) {
+    if (inline) this.openPdf(`/api/customers/${id}/statement/pdf`, { ...params, inline: 'true' }); else this.saveBlob(`/api/customers/${id}/statement/pdf`, `statement-${code}.pdf`, params);
+  }
+
   handoverSheet(id: number, kind: string) { this.openPdf(`/api/rentals/${id}/handovers/${kind}/sheet`); }
-  private openPdf(url: string) {
+  openPdf(url: string, params: Record<string, string> = {}) {
     const tab = window.open('', '_blank');   // opened during the click, so popup blockers allow it
-    this.http.get(url, { responseType: 'blob' }).subscribe({
+    this.http.get(url, { responseType: 'blob', params }).subscribe({
       next: b => { const u = URL.createObjectURL(b); if (tab) tab.location.href = u; else window.open(u, '_blank'); },
       error: () => tab?.close(),
     });

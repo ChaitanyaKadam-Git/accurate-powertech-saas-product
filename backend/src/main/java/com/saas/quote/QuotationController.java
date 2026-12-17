@@ -29,8 +29,11 @@ public class QuotationController {
     private final DocTemplateService docTemplates;
     private final DocTemplateRepo templateRepo;
     private final NumberingLock numbering;
+    private final DocNumbering docNumbering;
+    private final InvoicePaymentService payments;
 
-    record Summary(Long id, String docType, Long sourceId, String businessLine, Long enquiryId, Long customerId, String customerCode, String refNo, String clientName, String projectLocation, LocalDate quoteDate, BigDecimal total, String createdBy, boolean rental) {}
+    record Summary(Long id, String docType, Long sourceId, String businessLine, Long enquiryId, Long customerId, String customerCode, String refNo, String clientName, String projectLocation, LocalDate quoteDate, BigDecimal total, String createdBy, boolean rental, Long rentalBillId,
+                   BigDecimal settled, BigDecimal balance, String payStatus) {}
 
     /** Quotations this person may see: everything in the company, or only their own, depending on the role. */
     @GetMapping @Requires(module = AppModule.QUOTATIONS, right = Right.VIEW)
@@ -39,11 +42,15 @@ public class QuotationController {
         for (Customer c : customers.findByTenantIdOrderByNameAsc(me.tenantId())) codes.put(c.getId(), c.getCode());
         Map<Long, String> names = new HashMap<>();
         for (AppUser u : users.findByTenantIdOrderByIdDesc(me.tenantId())) names.put(u.getId(), u.displayName());
+        LocalDate from = duesFrom(me.tenantId());
         List<Quotation> rows = me.seesAllQuotations() ? repo.findByOwnerIdOrderByIdDesc(me.tenantId())
                 : repo.findByOwnerIdAndCreatedByOrderByIdDesc(me.tenantId(), me.userId());
+        Map<Long, InvoicePaymentService.Money> money = payments.moneyOf(me.tenantId(), rows.stream().filter(q -> DocType.of(q.getDocType()) == DocType.INVOICE && tracked(q, from)).toList());
         return rows.stream()
                 .map(q -> new Summary(q.getId(), q.getDocType(), q.getSourceId(), q.getBusinessLine(), q.getEnquiryId(), q.getCustomerId(), codes.get(q.getCustomerId()), q.getRefNo(), q.getClientName(), q.getProjectLocation(), q.getQuoteDate(), q.getTotal(),
-                        q.getCreatedBy() == null ? "" : names.getOrDefault(q.getCreatedBy(), ""), q.isRental()))
+                        q.getCreatedBy() == null ? "" : names.getOrDefault(q.getCreatedBy(), ""), q.isRental(), q.getRentalBillId(),
+                        money.containsKey(q.getId()) ? money.get(q.getId()).settled() : null, money.containsKey(q.getId()) ? money.get(q.getId()).balance() : null,
+                        money.containsKey(q.getId()) ? money.get(q.getId()).status() : null))
                 .toList();
     }
 
@@ -62,7 +69,29 @@ public class QuotationController {
     }
 
     @GetMapping("/{id}") @Requires(module = AppModule.QUOTATIONS, right = Right.VIEW)
-    public Quotation get(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return own(id, me); }
+    public Quotation get(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return withMoney(own(id, me)); }
+
+    /** A tax invoice is read together with what has been settled on it. */
+    private Quotation withMoney(Quotation q) {
+        if (q.getId() != null && DocType.of(q.getDocType()) == DocType.INVOICE && tracked(q, duesFrom(q.getOwnerId()))) {
+            InvoicePaymentService.Money m = payments.money(q);
+            q.setSettled(m.settled()); q.setBalance(m.balance()); q.setPayStatus(m.status());
+        }
+        return q;
+    }
+
+    /** Invoices dated before the dues-from date were settled outside the software: they carry no pay status. */
+    private static boolean tracked(Quotation q, LocalDate from) { return from == null || q.getQuoteDate() == null || !q.getQuoteDate().isBefore(from); }
+    private LocalDate duesFrom(Long tenantId) { return users.findById(tenantId).map(AppUser::getDuesFromDate).orElse(null); }
+
+    /** Once money is recorded against an invoice it stays an invoice, and its total cannot fall below what was settled. */
+    private void settledGuard(Quotation q, BigDecimal settledBefore) {
+        if (settledBefore == null) return;
+        if (DocType.of(q.getDocType()) != DocType.INVOICE)
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Payments are recorded against this invoice. It cannot become another kind of document.");
+        if (q.getTotal().setScale(2, java.math.RoundingMode.HALF_UP).compareTo(settledBefore) < 0)
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Rs. " + settledBefore.toPlainString() + " is already settled on this invoice. Its total cannot be less.");
+    }
 
     @PostMapping @Requires(module = AppModule.QUOTATIONS, right = Right.CREATE)
     public Quotation create(@AuthenticationPrincipal AuthUser me, @RequestBody Quotation in) {
@@ -86,7 +115,10 @@ public class QuotationController {
     @PutMapping("/{id}") @Requires(module = AppModule.QUOTATIONS, right = Right.EDIT)
     public Quotation update(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody Quotation in) {
         validate(in);
+        repo.lockByIdAndOwnerId(id, me.tenantId());      // a payment being recorded at this moment waits, and is seen below
         Quotation q = own(id, me);
+        notRentInvoice(q);
+        BigDecimal settledBefore = DocType.of(q.getDocType()) == DocType.INVOICE && payments.hasPayments(q.getId()) ? payments.money(q).settled() : null;
         String ref = q.getRefNo();
         assertRefFree(me.tenantId(), in.getRefNo(), q.getId());   // before apply(): the next query would flush the new number
         apply(q, in, me.tenantId());
@@ -94,14 +126,16 @@ public class QuotationController {
         else if (in.getEnquiryId() == null) q.setEnquiryId(null);
         q.setCustomerId(customerFor(in, q, me));
         if (blank(q.getRefNo())) q.setRefNo(blank(ref) ? nextRef(me.tenantId(), DocType.of(q.getDocType())) : ref);   // an empty field never wipes the number
+        settledGuard(q, settledBefore);
         Quotation saved = repo.save(q);
         audit.log(me, AppModule.QUOTATIONS, "EDIT", "Quotation", saved.getId(), saved.getRefNo() + " for " + saved.getClientName());
-        return saved;
+        return withMoney(saved);
     }
 
     @PostMapping("/{id}/clone") @Requires(module = AppModule.QUOTATIONS, right = Right.CREATE)
     public Quotation clone(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
         Quotation src = own(id, me);
+        notRentInvoice(src);
         Quotation c = new Quotation();
         c.setOwnerId(me.tenantId());
         c.setCreatedBy(me.userId());
@@ -122,6 +156,7 @@ public class QuotationController {
     @PostMapping("/{id}/convert") @Requires(module = AppModule.QUOTATIONS, right = Right.CREATE)
     public Quotation convert(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestParam String type) {
         Quotation src = own(id, me);
+        notRentInvoice(src);
         if (src.isRental()) throw new ResponseStatusException(HttpStatus.CONFLICT, "A rental quotation becomes a rental contract, not an invoice");
         DocType to = DocType.of(type);
         if (to == DocType.QUOTATION) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose proforma or invoice");
@@ -153,7 +188,11 @@ public class QuotationController {
 
     @DeleteMapping("/{id}") @Requires(module = AppModule.QUOTATIONS, right = Right.DELETE)
     public void delete(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
+        repo.lockByIdAndOwnerId(id, me.tenantId());
         Quotation q = own(id, me);
+        notRentInvoice(q);
+        if (payments.hasPayments(q.getId()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Payments are recorded against " + q.getRefNo() + ". An administrator must delete the payments before the invoice can be deleted.");
         audit.log(me, AppModule.QUOTATIONS, "DELETE", "Quotation", q.getId(), q.getRefNo() + " for " + q.getClientName());
         repo.delete(q);
     }
@@ -196,14 +235,12 @@ public class QuotationController {
     }
 
     /** QTN/<year>/<n>: one more than the highest number used this year, so deleting a statement never repeats a number. */
-    private String nextRef(Long uid, DocType type) {
-        numbering.lock(uid, NumberingLock.STATEMENTS);   // two people saving at once must not both read the same highest number
-        String prefix = type.prefix + "/" + LocalDate.now().getYear() + "/";
-        int max = 0;
-        for (String r : repo.findRefNos(uid, prefix + "%")) {
-            try { max = Math.max(max, Integer.parseInt(r.substring(prefix.length()).trim())); } catch (NumberFormatException ignored) { }
-        }
-        return prefix + (max + 1);
+    private String nextRef(Long uid, DocType type) { return docNumbering.nextRef(uid, type); }
+
+    /** A tax invoice made from a rent bill mirrors that bill: it changes only when the bill is reopened. */
+    private static void notRentInvoice(Quotation q) {
+        if (q.getRentalBillId() != null)
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This invoice was made from a rent bill. Change it through the bill (Rent billing), not here.");
     }
 
     /** A number typed into the form must not belong to another document of the company (id = the document being edited). */

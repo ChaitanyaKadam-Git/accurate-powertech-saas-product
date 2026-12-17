@@ -43,4 +43,10 @@ public class AppUser {
     private String signatoryPhone;
     private String signatoryEmail;
     @Column(length = 15) private String gstin;   // company GSTIN, printed on invoices
+
+    // rent billing (company record only)
+    @Column(nullable = false) private java.math.BigDecimal rentGstPercent = new java.math.BigDecimal("18");
+    @Column(nullable = false, length = 8) private String rentSacCode = "997319";
+    @Column(nullable = false) private int invoiceCreditDays = 7;
+    @Column(nullable = false) private java.time.LocalDate duesFromDate = java.time.LocalDate.now();   // older invoices stay out of dues
 }

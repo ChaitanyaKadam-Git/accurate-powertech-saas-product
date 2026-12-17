@@ -22,12 +22,15 @@ public class RentalHandoverService {
     static final int MAX_PHOTOS = 30;
 
     private final RentalService rentals;
+    private final RentalReadingService readingService;
+    private final RentalBillService bills;
     private final RentalContractRepo contracts;
     private final RentalHandoverRepo handovers;
     private final RentalHandoverPhotoRepo photos;
     private final GensetRepo gensets;
     private final StorageService storage;
     private final AuditService audit;
+    private final java.time.Clock clock;
 
     public record Save(LocalDateTime at, BigDecimal hourMeter, Integer fuelPercent, List<HandoverChecklist.Line> checklist, String receivedBy,
                        String receivedPhone, String vehicleNo, String challanNo, String notes) {}
@@ -72,6 +75,8 @@ public class RentalHandoverService {
         try { lines = HandoverChecklist.clean(in.checklist()); } catch (IllegalArgumentException e) { throw bad(e.getMessage()); }
 
         boolean correction = h != null && h.isCompleted();
+        if (correction && ((in.at() != null && !in.at().equals(h.getAt())) || (in.hourMeter() != null && h.getHourMeter() != null && in.hourMeter().compareTo(h.getHourMeter()) != 0)))
+            bills.guardHandoverCorrection(c, kind);
         BigDecimal oldMeter = h == null ? null : h.getHourMeter();
         Integer oldFuel = h == null ? null : h.getFuelPercent();
         if (h == null) {
@@ -80,7 +85,9 @@ public class RentalHandoverService {
             h.setUserId(me.userId()); h.setUserName(me.name());
         }
         if (correction) checkMeterOrder(c, kind, in.hourMeter());
-        h.setAt(in.at() == null ? (h.getAt() == null ? LocalDateTime.now().withNano(0) : h.getAt()) : in.at());
+        if (!dispatch && in.at() != null && (h.getAt() == null || !in.at().equals(h.getAt()))) bills.guardReturnDate(c, in.at().toLocalDate());
+        if (in.at() != null && (h.getAt() == null || !in.at().equals(h.getAt()))) readingService.checkHandoverAt(c, kind, in.at());
+        h.setAt(in.at() == null ? (h.getAt() == null ? LocalDateTime.now(clock).withNano(0) : h.getAt()) : in.at());
         h.setHourMeter(in.hourMeter()); h.setFuelPercent(in.fuelPercent());
         h.setChecklistJson(HandoverChecklist.write(lines));
         h.setReceivedBy(GensetController.trim(in.receivedBy(), 255)); h.setReceivedPhone(GensetController.trim(in.receivedPhone(), 40));
@@ -91,6 +98,7 @@ public class RentalHandoverService {
         handovers.saveAndFlush(h);
         if (correction) {
             followMeter(me, c, kind, oldMeter, in.hourMeter());
+            bills.ensure(c);                  // a corrected date can move the billing periods
             audit.log(me, AppModule.RENTALS, "CORRECT", "RentalContract", c.getId(), c.getRefNo() + " " + kind.toLowerCase() + ": hour meter "
                     + num(oldMeter) + " -> " + num(in.hourMeter()) + ", fuel " + oldFuel + "% -> " + in.fuelPercent() + "%");
         }
@@ -154,6 +162,9 @@ public class RentalHandoverService {
         if (!dispatch && c.statusValue() != RentalStatus.ON_RENT) throw RentalService.conflict("Return can be completed only while the genset is on rent.");
         checkReadings(h.getHourMeter(), h.getFuelPercent(), true);
         checkMeterOrder(c, kind, h.getHourMeter());
+        if (h.getAt() == null) h.setAt(LocalDateTime.now(clock).withNano(0));
+        readingService.checkHandoverAt(c, kind, h.getAt());
+        if (!dispatch) bills.guardReturnDate(c, h.getAt().toLocalDate());
         if (photos.countByHandoverId(h.getId()) == 0) throw RentalService.conflict("Add at least one photo before completing the " + kind.toLowerCase() + ".");
         GensetUnit g = gensets.lock(c.getGensetId(), me.tenantId()).orElseThrow(() -> RentalService.conflict("The genset of this contract no longer exists."));
 
@@ -181,10 +192,11 @@ public class RentalHandoverService {
         g.setUpdatedAt(Instant.now());
         gensets.save(g);
         h.setCompleted(true); h.setCompletedAt(Instant.now()); h.setUserId(me.userId()); h.setUserName(me.name());
-        if (h.getAt() == null) h.setAt(LocalDateTime.now().withNano(0));
+        if (h.getAt() == null) h.setAt(LocalDateTime.now(clock).withNano(0));
         c.setUpdatedAt(Instant.now());
         handovers.save(h);
         contracts.saveAndFlush(c);
+        if (dispatch) bills.onDispatch(c); else bills.onReturn(c);
         audit.log(me, AppModule.RENTALS, dispatch ? "DISPATCH" : "RETURN", "RentalContract", c.getId(), c.getRefNo() + ": " + g.getCode()
                 + ", hour meter " + num(h.getHourMeter()) + ", fuel " + h.getFuelPercent() + "%");
     }
@@ -227,15 +239,9 @@ public class RentalHandoverService {
         if (fuel == null ? required : fuel < 0 || fuel > 100) throw bad("Fuel level must be between 0 and 100 percent");
     }
 
-    /** The return meter can never be below the dispatch meter, whichever of the two is being written. */
+    /** The meter only goes up: the return is never below the last reading, the dispatch never above the first one after it. */
     private void checkMeterOrder(RentalContract c, String kind, BigDecimal meter) {
-        String other = RentalHandover.DISPATCH.equals(kind) ? RentalHandover.RETURN : RentalHandover.DISPATCH;
-        RentalHandover o = handovers.findByContractIdAndKind(c.getId(), other).orElse(null);
-        if (o == null || !o.isCompleted() || o.getHourMeter() == null || meter == null) return;
-        if (RentalHandover.RETURN.equals(kind) && meter.compareTo(o.getHourMeter()) < 0)
-            throw bad("Hour meter at return (" + num(meter) + ") is below the hour meter at dispatch (" + num(o.getHourMeter()) + ")");
-        if (RentalHandover.DISPATCH.equals(kind) && meter.compareTo(o.getHourMeter()) > 0)
-            throw bad("Hour meter at dispatch (" + num(meter) + ") is above the hour meter at return (" + num(o.getHourMeter()) + ")");
+        readingService.checkHandoverMeter(c, kind, meter);
     }
 
     /** After a correction the genset's own meter follows, as long as it still shows the reading being corrected. */

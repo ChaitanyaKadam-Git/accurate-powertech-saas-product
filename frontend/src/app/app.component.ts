@@ -44,6 +44,7 @@ function labelTables() {
             @if (auth.can('QUOTATIONS', 'VIEW')) { <a routerLink="/statements" routerLinkActive="on"><app-icon name="file" /><span>Statements</span></a> }
             @if (auth.can('QUOTATIONS', 'CREATE')) { <a routerLink="/quote/new" routerLinkActive="on"><app-icon name="plus" /><span>New statement</span></a> }
             @if (auth.can('RENTALS', 'VIEW')) { <a routerLink="/rentals" routerLinkActive="on"><app-icon name="truck" /><span>Rental contracts</span></a> }
+            @if (auth.can('BILLING', 'VIEW')) { <a routerLink="/billing" routerLinkActive="on"><app-icon name="cash" /><span>Rent billing</span></a> }
             @if (auth.can('CUSTOMERS', 'VIEW') || auth.can('PRODUCTS', 'VIEW') || auth.can('PARTS', 'VIEW') || auth.can('TEMPLATE_DATA', 'VIEW') || auth.can('FLEET', 'VIEW')) { <div class="group">Masters</div> }
             @if (auth.can('PRODUCTS', 'VIEW')) { <a routerLink="/products" routerLinkActive="on"><app-icon name="box" /><span>Products</span></a> }
             @if (auth.can('PARTS', 'VIEW')) { <a routerLink="/parts" routerLinkActive="on"><app-icon name="cog" /><span>Parts</span></a> }

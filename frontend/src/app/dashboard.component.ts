@@ -1,7 +1,7 @@
 import { Component, OnInit, inject } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { RouterLink } from '@angular/router';
-import { Api, EnquiryStats, STAGES, Summary } from './api';
+import { Api, BillingTiles, EnquiryStats, STAGES, Summary } from './api';
 import { AuthService } from './auth';
 import { BrandService } from './brand';
 import { IconComponent } from './icon.component';
@@ -34,7 +34,15 @@ import { IconComponent } from './icon.component';
         } @else { <p class="muted" style="margin-top:12px">No follow-ups due.</p> }
       </div>
     }
-    @if (!auth.can('QUOTATIONS', 'VIEW')) {
+    @if (billing; as b) {
+      <div class="stats" style="margin-bottom:14px">
+        <a class="stat amber" routerLink="/billing" [queryParams]="{ tab: 'todo' }"><span class="ic"><app-icon name="file" /></span><div><small>Rent bills to finalise</small><b>{{ b.draftBills }}</b></div></a>
+        <a class="stat red" routerLink="/billing" [queryParams]="{ tab: 'dues' }"><span class="ic"><app-icon name="cash" /></span><div><small>Overdue from customers</small><b>&#8377;{{ b.overdueAmount | number: '1.0-0' }}</b></div></a>
+        <a class="stat blue" routerLink="/billing" [queryParams]="{ tab: 'todo' }"><span class="ic"><app-icon name="calendar" /></span><div><small>Gensets without a recent reading</small><b>{{ b.readingsOverdue }}</b></div></a>
+      </div>
+    }
+    @if (!auth.can('QUOTATIONS', 'VIEW') && (billing || auth.can('RENTALS', 'VIEW'))) {
+    } @else if (!auth.can('QUOTATIONS', 'VIEW')) {
       <div class="card"><h3>Welcome, {{ auth.userName() }}</h3><p class="muted">Your account does not have access to quotations yet. Ask your administrator to grant the rights you need.</p></div>
     } @else {
 
@@ -75,11 +83,13 @@ export class DashboardComponent implements OnInit {
   brand = inject(BrandService);
   rows: Summary[] = [];
   flow: EnquiryStats | null = null;
+  billing: BillingTiles | null = null;
   stages = STAGES;
   today = new Date();
 
   ngOnInit() {
     if (this.auth.can('QUOTATIONS', 'VIEW')) this.api.list().subscribe(r => (this.rows = r));
+    if (this.auth.can('BILLING', 'VIEW')) this.api.billingTiles().subscribe({ next: b => (this.billing = b), error: () => (this.billing = null) });
     if (this.auth.can('ENQUIRIES', 'VIEW')) this.api.enquiryStats().subscribe({ next: s => (this.flow = s), error: () => (this.flow = null) });
   }
 

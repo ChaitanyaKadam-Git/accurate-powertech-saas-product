@@ -5,12 +5,13 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Api, CatalogEntry, Customer, DocTemplate, INVOICES_ENABLED, Item, LINES, Part, Product, QSection, Summary, docTypeOf, lineOf } from './api';
 import { AuthService } from './auth';
 import { ImagePickerComponent } from './image-picker.component';
+import { InvoicePaymentsComponent } from './invoice-payments.component';
 
 /** Today as yyyy-mm-dd in the browser's time zone. */
 const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 @Component({
-    imports: [ReactiveFormsModule, FormsModule, DecimalPipe, ImagePickerComponent, RouterLink],
+    imports: [ReactiveFormsModule, FormsModule, DecimalPipe, ImagePickerComponent, RouterLink, InvoicePaymentsComponent],
     template: `
     <div class="page-h">
       <div><h1>{{ id ? (form.value.refNo || docLabel) : 'New statement' }} <span class="badge">{{ docLabel }}</span> <span class="badge">{{ line.label }}</span>
@@ -29,6 +30,10 @@ const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() 
     </div>
 
     @if (rentalError) { <p class="error">{{ rentalError }}</p> }
+    @if (rentalBillId) {
+      <p class="notice"><b>Made from a rent bill.</b> This tax invoice mirrors its rent bill and cannot be changed here. To change it, an administrator reopens the bill.
+        @if (auth.can('BILLING', 'VIEW')) { <a [routerLink]="['/billing/bills', rentalBillId]">Open the rent bill</a> }</p>
+    }
 
     @if (!id) {
       <div class="card">
@@ -254,16 +259,19 @@ const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() 
       </div>
 
       @if (error) { <p class="error">{{ error }}</p> }
-      @if (canSave) {
+      @if (rentalBillId) {
+        @if (auth.can('PDF', 'DOWNLOAD')) { <button type="button" (click)="api.download(id!, form.value.refNo || 'invoice')">Download PDF</button> }
+      } @else if (canSave) {
         <button type="submit">Save</button>
         @if (auth.can('PDF', 'DOWNLOAD')) { <button type="button" (click)="save(true)">Save and download PDF</button> }
       } @else { <p class="hint">You have view-only access to this statement.</p> }
     </form>
+    @if (id && form.value.docType === 'INVOICE' && payTracked && auth.can('BILLING', 'VIEW')) { <invoice-payments [invoiceId]="id" /> }
   `
 })
 export class QuoteFormComponent implements OnInit {
   private fb = inject(FormBuilder);
-  private api = inject(Api);
+  api = inject(Api);
   private route = inject(ActivatedRoute);
   private router = inject(Router);
   auth = inject(AuthService);
@@ -284,6 +292,9 @@ export class QuoteFormComponent implements OnInit {
   get lineProducts() { return this.products.filter(p => p.active && p.businessLine === (this.form.value.businessLine || 'SOLAR')); }
   lines = LINES;
   enquiryRef = '';
+  rentalBillId: number | null = null;
+  /** False for invoices dated before the dues-from date: they were settled outside the software. */
+  payTracked = true;
   invoicesOn = INVOICES_ENABLED;
   get isInvoice() { return this.form.value.docType === 'PROFORMA' || this.form.value.docType === 'INVOICE'; }
   get docLabel() { return docTypeOf(this.form.value.docType).label; }
@@ -343,14 +354,20 @@ export class QuoteFormComponent implements OnInit {
       return;
     }
     this.id = +p;
-    this.api.get(this.id).subscribe(q => {
+    this.api.get(this.id).subscribe({ next: q => {
       const { items, sections, ...rest } = q;
+      this.rentalBillId = (q as any).rentalBillId ?? null;
+      this.payTracked = (q as any).payStatus != null;
       this.form.patchValue(this.clean(rest));
       this.form.patchValue({ enquiryId: q.enquiryId ?? null, customerId: q.customerId ?? null });
       if (q.enquiryId) this.api.enquiry(q.enquiryId).subscribe({ next: d => (this.enquiryRef = d.enquiry.refNo ?? ''), error: () => (this.enquiryRef = '') });
       items.forEach(i => { this.items.push(this.newItem(i)); if (i.imageKey) this.loadPreview(i.imageKey); });
       this.setSections(sections);
-    });
+    }, error: () => {
+      // not found, or outside what this user may see: an empty form here would look like a new statement
+      alert('This statement cannot be opened. It may have been deleted, or it belongs to another user.');
+      this.router.navigate(['/statements']);
+    } });
   }
 
   private setSections(list: QSection[]) {

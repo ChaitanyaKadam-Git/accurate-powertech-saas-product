@@ -13,6 +13,11 @@ import java.util.*;
 @RestController @RequestMapping("/api/dashboard") @RequiredArgsConstructor @Transactional(readOnly = true)
 public class DashboardController {
     private final QuotationRepo repo;
+    private final BillingReportService billing;
+
+    /** The billing tiles: draft bills waiting, money past its due date, contracts on rent without a recent reading. */
+    @GetMapping("/billing") @Requires(module = AppModule.BILLING, right = Right.VIEW) @Transactional
+    public BillingReportService.Tiles billing(@AuthenticationPrincipal AuthUser me) { return billing.tiles(me); }
 
     record Month(String label, BigDecimal total, long count) {}
     record Recent(Long id, String refNo, String clientName, String projectLocation, LocalDate quoteDate, BigDecimal total) {}

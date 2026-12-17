@@ -157,7 +157,7 @@ s, spare = call("POST", "/admin/roles", ADMIN, {"name": "Spare", "quotationScope
 print("\n== Rights grid follows the menu")
 s, mods = call("GET", "/admin/modules", ADMIN)
 check("modules in menu order with menu names", s == 200 and [m["label"] for m in mods] == ["Users & Grant access", "Roles & rights", "Activity log", "Enquiries", "Statements",
-      "Statement PDF", "Revision history", "Rental contracts", "Products", "Parts", "Customers", "Templates", "Genset fleet", "Company details", "Email", "WhatsApp"], [m["label"] for m in mods] if s == 200 else s)
+      "Statement PDF", "Revision history", "Rental contracts", "Rent billing & payments", "Products", "Parts", "Customers", "Templates", "Genset fleet", "Company details", "Email", "WhatsApp"], [m["label"] for m in mods] if s == 200 else s)
 check("menu groups", [m["group"] for m in mods][:4] == ["Administration"] * 3 + ["Workspace"] and {m["group"] for m in mods} == {"Administration", "Workspace", "Masters", "Settings", "Communication"})
 check("screens not built yet are marked", {m["key"] for m in mods if not m["ready"]} == {"REVISIONS", "EMAIL", "WHATSAPP"})
 mgr_rights = set(next(r for r in call("GET", "/admin/roles", ADMIN)[1] if r["name"] == "Manager")["rights"])
@@ -845,6 +845,18 @@ call("DELETE", f"/quotations/{opi['id']}", ADMIN)
 print("\n== Rental contracts")
 import threading
 rent = lambda token, body: call("POST", "/rentals", token, body)
+fin = lambda t, bid, body=None: call("POST", f"/billing/bills/{bid}/finalise", t, body or {})
+def finall(cid):
+    """Finalises every draft bill of the contract in order (as administrator, with a later reading where the month end has none)."""
+    for b in call("GET", "/billing/bills", ADMIN, params={"contractId": cid})[1]:
+        if b["status"] != "DRAFT": continue
+        v = call("GET", f"/billing/bills/{b['id']}", ADMIN)[1]
+        for l in v["lines"]:
+            if float(l["amount"]) == 0: call("DELETE", f"/billing/bills/{b['id']}/lines/{l['id']}", ADMIN)
+        r = fin(ADMIN, b["id"])
+        if r[0] != 200: r = fin(ADMIN, b["id"], {"lateReadingReason": "No month-end reading was taken"})
+        if r[0] != 200: print("   finall failed", cid, b["periodFrom"], r); return False
+    return True
 gid = {g["code"]: g["id"] for g in call("GET", "/gensets", ADMIN)[1]}
 gstat = lambda code: call("GET", f"/gensets/{gid[code]}", ADMIN)[1]["genset"]["status"]
 rbase = {"customerId": cmetro["id"], "siteAddress": "Metro Hospital, Kothrud, Pune", "siteContact": "Mr. Kale", "sitePhone": "9822334455",
@@ -1087,6 +1099,8 @@ dph = rget(R1)["dispatch"]["photos"]
 check("the last photo of a completed handover cannot be removed (409)", call("DELETE", f"/rentals/{R1}/handovers/dispatch/photos/{dph[0]['id']}", ADMIN)[0] == 409)
 check("close while deposit is held refused (409)", (lambda r: r[0] == 409 and "deposit" in r[1].get("message", "").lower())(call("POST", f"/rentals/{R1}/close", ADMIN)))
 dep(ADMIN, R1, {"type": "ADJUSTED", "amount": 20000, "note": "Left door dent"}); dep(ADMIN, R1, {"type": "REFUNDED", "amount": 80000})
+check("close before the bills are final refused (409)", (lambda r: r[0] == 409 and "bill" in r[1].get("message", "").lower())(call("POST", f"/rentals/{R1}/close", ADMIN)))
+check("bills of the returned contract finalised", finall(R1))
 s, d = call("POST", f"/rentals/{R1}/close", ADMIN)
 check("contract closes once the deposit is settled", s == 200 and d["contract"]["status"] == "CLOSED" and d["actions"] == [])
 check("closed contract: no deposit entry, no edit, no correction (409)", dep(ADMIN, R1, {"type": "RECEIVED", "amount": 1})[0] == 409
@@ -1104,7 +1118,7 @@ ho(ADMIN, dc, "dispatch", hbody)
 check("cancelling a contract with a draft dispatch releases the genset", call("POST", f"/rentals/{dc}/cancel", ADMIN)[0] == 200 and gstat("DG-010") == "AVAILABLE"
       and call("DELETE", f"/rentals/{dc}", ADMIN)[0] == 200)
 # rentals already running at go-live
-obody = {**rbase, "gensetId": gid["DG-012"], "startDate": iso(td - _dt.timedelta(days=60)), "openingHourMeter": 5200, "depositRequired": 30000}
+obody = {**rbase, "gensetId": gid["DG-012"], "startDate": iso(td - _dt.timedelta(days=60)), "openingHourMeter": 5200, "billedUpToMeter": 5600, "depositRequired": 30000}
 check("opening entry is for administrators (403)", call("POST", "/rentals/opening", PRIYA, obody)[0] == 403)
 check("opening entry needs the opening meter", call("POST", "/rentals/opening", ADMIN, {**obody, "openingHourMeter": None})[0] == 400)
 check("opening entry cannot start in the future", call("POST", "/rentals/opening", ADMIN, {**obody, "startDate": iso(td + _dt.timedelta(days=3))})[0] == 400)
@@ -1205,6 +1219,636 @@ got = []
 ts = [threading.Thread(target=lambda: got.append(dep(ADMIN, CX, {"type": "REFUNDED", "amount": 50000})[0])) for _ in range(2)]
 [t.start() for t in ts]; [t.join() for t in ts]
 check("two refunds of the whole deposit at the same moment: one goes through, one is refused", sorted(got) == [200, 409] and held(CX) == 0, (got, held(CX)))
+
+# ================================================================ rental phase 2: meter to invoice
+print("\n== Billing settings and rights")
+check("Manager has no billing rights", not any(k.startswith("BILLING:") for k in set(call("GET", "/me", PRIYA)[1]["permissions"])))
+s, comp2 = call("GET", "/company", ADMIN)
+check("company billing settings have their defaults", s == 200 and float(comp2["rentGstPercent"]) == 18 and comp2["rentSacCode"] == "997319"
+      and comp2["invoiceCreditDays"] == 7 and comp2["duesFromDate"] == iso(td), (s, {k: comp2.get(k) for k in ("rentGstPercent", "rentSacCode", "invoiceCreditDays", "duesFromDate")}))
+cput = lambda **kw: call("PUT", "/company", ADMIN, {**comp2, **kw})
+check("rent GST above 28 refused", cput(rentGstPercent=150)[0] == 400)
+check("negative credit days refused", cput(invoiceCreditDays=-1)[0] == 400)
+check("SAC code with letters refused", cput(rentSacCode="99AB")[0] == 400)
+s, c3 = cput(rentGstPercent=12, rentSacCode="9973", invoiceCreditDays=15, duesFromDate=iso(td - _dt.timedelta(days=400)))
+check("billing settings saved", s == 200 and float(c3["rentGstPercent"]) == 12 and c3["rentSacCode"] == "9973" and c3["invoiceCreditDays"] == 15
+      and c3["duesFromDate"] == iso(td - _dt.timedelta(days=400)), (s, c3))
+s, c4 = call("PUT", "/company", ADMIN, {"companyName": comp2["companyName"], "address": comp2["address"], "logoKey": comp2["logoKey"]})
+check("a company save without billing fields keeps them", s == 200 and float(c4["rentGstPercent"]) == 12 and c4["invoiceCreditDays"] == 15, (s, c4))
+cput(rentGstPercent=18, rentSacCode="997319", invoiceCreditDays=7, duesFromDate=iso(td - _dt.timedelta(days=400)))
+gid.update({g["code"]: g["id"] for g in [mkg("DG-P1"), mkg("DG-P2"), mkg("DG-P3"), mkg("DG-P4"), mkg("DG-P5"), mkg("DG-P6")]})
+ob2 = {**obody, "gensetId": gid["DG-P1"], "startDate": iso(td - _dt.timedelta(days=200)), "openingHourMeter": 900}
+check("opening entry needs the meter on the billed-up-to date", (lambda r: r[0] == 400 and "meter" in r[1].get("message", "").lower())(
+      call("POST", "/rentals/opening", ADMIN, {**ob2, "billedUpToMeter": None})))
+check("billed-up-to meter below the opening meter refused", call("POST", "/rentals/opening", ADMIN, {**ob2, "billedUpToMeter": 800})[0] == 400)
+check("billed-up-to date in the future refused", call("POST", "/rentals/opening", ADMIN, {**ob2, "billedUpToMeter": 1500, "billedUpTo": iso(td + _dt.timedelta(days=2))})[0] == 400)
+bu = iso(td.replace(day=1) - _dt.timedelta(days=1))
+s, op2 = call("POST", "/rentals/opening", ADMIN, {**ob2, "billedUpToMeter": 1500})
+OP2 = op2["contract"]["id"] if s == 200 else None
+check("opening entry stores billing start (default: end of last month)", s == 200 and op2["contract"]["billedUpTo"] == bu and float(op2["contract"]["billedUpToMeter"]) == 1500, (s, op2))
+bs = lambda token, cid, body: call("PUT", f"/rentals/{cid}/billing-start", token, body)
+check("billing start is for administrators (403)", bs(PRIYA, OP2, {"billedUpTo": bu, "billedUpToMeter": 1500})[0] == 403)
+check("another company cannot set our billing start (404)", bs(OTHER_T, OP2, {"billedUpTo": bu, "billedUpToMeter": 1500})[0] == 404)
+check("billing start needs both values", bs(ADMIN, OP2, {"billedUpTo": bu})[0] == 400)
+s, d = bs(ADMIN, OP2, {"billedUpTo": bu, "billedUpToMeter": 1510.5})
+check("administrator sets billing start", s == 200 and float(d["contract"]["billedUpToMeter"]) == 1510.5, (s, d))
+opc = lambda token, cid, v: call("PUT", f"/rentals/{cid}/operator-charge", token, {"operatorCharge": v})
+check("operator charge correction is for administrators (403)", opc(PRIYA, OP2, 9000)[0] == 403)
+check("negative operator charge refused", opc(ADMIN, OP2, -1)[0] == 400)
+s, d = opc(ADMIN, OP2, 9000)
+check("administrator corrects the operator charge on a running contract", s == 200 and float(d["contract"]["operatorCharge"]) == 9000, (s, d))
+
+print("\n== Meter readings")
+ago = lambda days, h=0: (_dt.datetime.now().replace(microsecond=0) - _dt.timedelta(days=days, hours=h)).isoformat()
+def onrent(code, days_ago, meter, **kw):
+    """A contract whose genset went out days_ago days back: signed, no deposit, dispatch completed."""
+    day = iso(td - _dt.timedelta(days=days_ago))
+    s, r = rent(ADMIN, {**rbase, "gensetId": gid[code], "depositRequired": 0, "signedOn": day, "startDate": day, **kw})
+    if s != 200: print("   onrent create failed", s, r); return None
+    cid = r["contract"]["id"]
+    call("POST", f"/rentals/{cid}/confirm", ADMIN)
+    ho(ADMIN, cid, "dispatch", {**hbody, "at": ago(days_ago), "hourMeter": meter})
+    hphoto(ADMIN, cid, "dispatch")
+    s, d = hdone(ADMIN, cid, "dispatch")
+    if s != 200: print("   onrent dispatch failed", s, d); return None
+    return cid
+rd = lambda token, cid, photo=True, **p: call("POST", f"/rentals/{cid}/readings", token, params=p,
+                                               files={"file": ("m.png", png((40, 40, 40)), "image/png")} if photo else None)
+rdel = lambda token, cid, rid: call("DELETE", f"/rentals/{cid}/readings/{rid}", token)
+msg = lambda r, word: r[0] == 400 and word.lower() in (r[1] or {}).get("message", "").lower()
+readings = lambda cid: rget(cid)["readings"]
+s, cf = rent(ADMIN, {**rbase, "gensetId": gid["DG-P3"], "depositRequired": 0, "signedOn": iso(td)})
+CF = cf["contract"]["id"]
+call("POST", f"/rentals/{CF}/confirm", ADMIN)
+check("reading before dispatch refused (409)", rd(ADMIN, CF, takenAt=ago(0), hourMeter=10)[0] == 409)
+check("dispatch dated in the future refused", msg(ho(ADMIN, CF, "dispatch", {**hbody, "at": ago(-3)}), "future"))
+call("POST", f"/rentals/{CF}/cancel", ADMIN)
+RD = onrent("DG-P2", 45, 1600)
+check("reading without a photo refused naming the photo", msg(rd(ADMIN, RD, photo=False, takenAt=ago(30), hourMeter=1700), "photo"))
+check("reading photo must be a picture", call("POST", f"/rentals/{RD}/readings", ADMIN, params={"takenAt": ago(30), "hourMeter": 1700},
+      files={"file": ("n.txt", b"not a picture", "text/plain")})[0] == 400)
+check("reading below the dispatch meter refused naming the field", msg(rd(ADMIN, RD, takenAt=ago(30), hourMeter=1500), "Hour meter"))
+check("reading with two decimals refused", msg(rd(ADMIN, RD, takenAt=ago(30), hourMeter=1700.25), "Hour meter"))
+check("reading without a meter value refused", msg(rd(ADMIN, RD, takenAt=ago(30)), "Hour meter"))
+check("reading dated in the future refused", msg(rd(ADMIN, RD, takenAt=ago(-2), hourMeter=1700), "future"))
+check("reading dated before dispatch refused", msg(rd(ADMIN, RD, takenAt=ago(50), hourMeter=1700), "dispatch"))
+check("fuel level above 100 refused", msg(rd(ADMIN, RD, takenAt=ago(30), hourMeter=1700, fuelPercent=120), "Fuel"))
+check("RENTALS:VIEW alone cannot add a reading (403)", rd(AMIT, RD, takenAt=ago(30), hourMeter=1700)[0] == 403)
+check("another company cannot add a reading to our contract (404)", rd(OTHER_T, RD, takenAt=ago(30), hourMeter=1700)[0] == 404)
+s, rs = rd(PRIYA, RD, takenAt=ago(30), hourMeter=1700.5, fuelPercent=60, note="Monthly visit")
+check("reading saved with hours since dispatch; genset meter follows", s == 200 and len(readings(RD)) == 1 and float(readings(RD)[0]["hoursSincePrevious"]) == 100.5
+      and readings(RD)[0]["userName"] == "Priya Kulkarni" and readings(RD)[0]["fuelPercent"] == 60 and float(gget("DG-P2")["hourMeter"]) == 1700.5
+      and call("GET", "/files", ADMIN, params={"key": readings(RD)[0]["imageKey"]}, raw=True)[0] == 200, (s, rs))
+check("reading dated before the previous reading refused", msg(rd(ADMIN, RD, takenAt=ago(35), hourMeter=1800), "previous"))
+check("reading below the previous reading refused", msg(rd(ADMIN, RD, takenAt=ago(20), hourMeter=1650), "Hour meter"))
+s, _ = rd(SNEHA, RD, takenAt=ago(20), hourMeter=1790)
+R2ID = readings(RD)[-1]["id"]
+check("second reading counts hours from the first", s == 200 and float(readings(RD)[-1]["hoursSincePrevious"]) == 89.5)
+chg = {"takenAt": ago(10), "hourMeter": 5, "meterChange": "true", "oldMeterFinal": 1800, "meterChangeReason": "Old meter failed, replaced by service"}
+check("meter replacement is for administrators (403)", rd(PRIYA, RD, **chg)[0] == 403)
+check("meter replacement needs a reason", msg(rd(ADMIN, RD, **{**chg, "meterChangeReason": " "}), "reason"))
+check("meter replacement needs the old meter's last reading", msg(rd(ADMIN, RD, **{k: v for k, v in chg.items() if k != "oldMeterFinal"}), "old meter"))
+check("old meter's last reading cannot be below the previous reading", msg(rd(ADMIN, RD, **{**chg, "oldMeterFinal": 1700}), "old meter"))
+s, _ = rd(ADMIN, RD, **chg)
+CHID = readings(RD)[-1]["id"]
+check("meter replacement saved: hours up to the old meter's last reading, genset shows the new meter", s == 200
+      and float(readings(RD)[-1]["hoursSincePrevious"]) == 10 and readings(RD)[-1]["meterChange"] is True and float(gget("DG-P2")["hourMeter"]) == 5, (s, readings(RD)[-1]))
+s, _ = rd(PRIYA, RD, takenAt=ago(5), hourMeter=45)
+check("next reading is counted from the new meter's start", s == 200 and float(readings(RD)[-1]["hoursSincePrevious"]) == 40)
+check("reading below the new meter's last reading refused", msg(rd(ADMIN, RD, takenAt=ago(4), hourMeter=3), "Hour meter"))
+s, _ = rd(PRIYA, RD, takenAt=ago(2), hourMeter=15400)
+SLIP = readings(RD)[-1]["id"]
+check("a slipped digit is accepted (it is not lower) and blocks the right value", s == 200 and msg(rd(PRIYA, RD, takenAt=ago(1), hourMeter=54), "Hour meter"))
+check("another person cannot delete the reading (403)", rdel(SNEHA, RD, SLIP)[0] == 403)
+check("another company cannot delete the reading (404)", rdel(OTHER_T, RD, SLIP)[0] == 404)
+check("a meter replacement that is not the last reading cannot be deleted (409)", rdel(ADMIN, RD, CHID)[0] == 409)
+check("author deletes the wrong reading; genset meter falls back", rdel(PRIYA, RD, SLIP)[0] in (200, 204) and float(gget("DG-P2")["hourMeter"]) == 45
+      and len(readings(RD)) == 4 and call("GET", f"/rentals/{RD}/readings/{SLIP}", ADMIN)[0] in (404, 405))
+check("the right value is then accepted", rd(PRIYA, RD, takenAt=ago(1), hourMeter=54)[0] == 200)
+check("administrator can delete another person's reading", rdel(ADMIN, RD, R2ID)[0] in (200, 204) and len(readings(RD)) == 4
+      and float(readings(RD)[1]["hoursSincePrevious"]) == 99.5)
+rb = {**hbody, "at": ago(0), "hourMeter": 50, "fuelPercent": 40}
+check("return dated before dispatch refused", msg(ho(ADMIN, RD, "return", {**rb, "at": ago(60)}), "dispatch"))
+check("return dated before the last reading refused", msg(ho(ADMIN, RD, "return", {**rb, "at": ago(3)}), "reading"))
+ho(ADMIN, RD, "return", rb); hphoto(ADMIN, RD, "return")
+check("return below the last reading of the new meter refused", msg(hdone(ADMIN, RD, "return"), "Hour meter"))
+ho(ADMIN, RD, "return", {**rb, "hourMeter": 60})
+check("return above it accepted although below the dispatch meter", hdone(ADMIN, RD, "return")[0] == 200 and rget(RD)["contract"]["status"] == "RETURNED")
+check("no reading after the genset is back (409)", rd(ADMIN, RD, takenAt=ago(0), hourMeter=70)[0] == 409)
+check("after the genset is back an administrator can still delete a wrong site reading", rdel(ADMIN, RD, readings(RD)[-1]["id"])[0] in (200, 204))
+while readings(RD)[-1]["id"] != CHID and rdel(ADMIN, RD, readings(RD)[-1]["id"])[0] in (200, 204): pass
+check("after the genset is back the meter replacement the return was read on cannot be deleted (409)", readings(RD)[-1]["id"] == CHID
+      and (lambda r: r[0] == 409 and "replace" in r[1].get("message", "").lower())(rdel(ADMIN, RD, CHID)), readings(RD)[-1])
+
+print("\n== Diesel fills")
+fuel = lambda token, cid, photo=False, **p: call("POST", f"/rentals/{cid}/fuel", token, params=p,
+                                                  files={"file": ("bill.png", png((200, 180, 40)), "image/png")} if photo else None)
+fdel = lambda token, cid, fid: call("DELETE", f"/rentals/{cid}/fuel/{fid}", token)
+fills = lambda cid: rget(cid)["fuelEntries"]
+day = lambda n: iso(td - _dt.timedelta(days=n))
+FU = onrent("DG-P3", 40, 500, fuelBy="OWNER")
+check("diesel fill on a contract where the customer buys diesel refused (409)", fuel(ADMIN, OP2, entryDate=day(5), litres=40, rate=90)[0] == 409)
+check("diesel fill after the genset is back refused (409)", fuel(ADMIN, RD, entryDate=day(5), litres=40, rate=90)[0] == 409)
+check("zero litres refused naming the field", msg(fuel(ADMIN, FU, entryDate=day(5), litres=0, rate=90), "Litres"))
+check("litres with three decimals refused", msg(fuel(ADMIN, FU, entryDate=day(5), litres=40.125, rate=90), "Litres"))
+check("zero rate refused naming the field", msg(fuel(ADMIN, FU, entryDate=day(5), litres=40, rate=0), "Rate"))
+check("missing rate refused", msg(fuel(ADMIN, FU, entryDate=day(5), litres=40), "Rate"))
+check("fill dated in the future refused", msg(fuel(ADMIN, FU, entryDate=day(-3), litres=40, rate=90), "future"))
+check("fill dated before dispatch refused", msg(fuel(ADMIN, FU, entryDate=day(60), litres=40, rate=90), "dispatch"))
+check("RENTALS:VIEW alone cannot add a fill (403)", fuel(AMIT, FU, entryDate=day(5), litres=40, rate=90)[0] == 403)
+check("another company cannot add a fill (404)", fuel(OTHER_T, FU, entryDate=day(5), litres=40, rate=90)[0] == 404)
+s, _ = fuel(PRIYA, FU, photo=True, entryDate=day(20), litres=45.25, rate=92.37, note="Pump bill 118")
+f0 = fills(FU)[0] if s == 200 else {}
+check("fill saved with amount rounded to paise and its photo", s == 200 and float(f0["amount"]) == 4179.74 and float(f0["litres"]) == 45.25
+      and f0["userName"] == "Priya Kulkarni" and call("GET", "/files", ADMIN, params={"key": f0["imageKey"]}, raw=True)[0] == 200, (s, f0))
+s, _ = fuel(SNEHA, FU, entryDate=day(25), litres=40, rate=90)
+check("fill without a photo saved; list is in date order", s == 200 and [float(x["litres"]) for x in fills(FU)] == [40, 45.25] and fills(FU)[0]["imageKey"] is None)
+check("another person cannot delete the fill (403)", fdel(SNEHA, FU, f0["id"])[0] == 403)
+check("another company cannot delete the fill (404)", fdel(OTHER_T, FU, f0["id"])[0] == 404)
+s, _ = fuel(PRIYA, FU, entryDate=day(3), litres=10, rate=91)
+check("author deletes own fill", s == 200 and fdel(PRIYA, FU, fills(FU)[-1]["id"])[0] in (200, 204) and len(fills(FU)) == 2)
+
+print("\n== Rent bills (drafts)")
+import calendar
+from decimal import Decimal as Dc, ROUND_HALF_UP
+mend = lambda d: d.replace(day=calendar.monthrange(d.year, d.month)[1])
+def pers(start, through):
+    """Billing periods: from start to its month end, then calendar months, the last one cut at through."""
+    out, f = [], start
+    while f <= through:
+        e = mend(f); out.append((f, min(e, through))); f = e + _dt.timedelta(days=1)
+    return out
+pdays = lambda p: (p[1] - p[0]).days + 1
+pfull = lambda p: p[0].day == 1 and p[1] == mend(p[0])
+shr = lambda monthly, p: float(Dc(monthly) if pfull(p) else (Dc(monthly) * pdays(p) / mend(p[0]).day).quantize(Dc("0.01"), ROUND_HALF_UP))
+inc_h = lambda hours, p: Dc(hours) if pfull(p) else (Dc(hours) * pdays(p) / mend(p[0]).day).quantize(Dc("0.1"), ROUND_HALF_UP)
+at10 = lambda d: _dt.datetime.combine(d, _dt.time(10, 0)).isoformat()
+bills = lambda cid, t=None: call("GET", "/billing/bills", t or ADMIN, params={"contractId": cid})[1]
+bill = lambda bid, t=None: call("GET", f"/billing/bills/{bid}", t or ADMIN)
+kinds = lambda v: [l["kind"] for l in v["lines"]]
+ln = lambda v, kind: [l for l in v["lines"] if l["kind"] == kind]
+prep = lambda t: call("POST", "/billing/prepare", t)
+grant("vikram@accuratepowertech.local", ["BILLING:VIEW"])
+grant("sneha@accuratepowertech.local", ["BILLING:VIEW", "BILLING:CREATE"])
+BILLER = SNEHA
+gid.update({g["code"]: g["id"] for g in [mkg("DG-P7"), mkg("DG-P8"), mkg("DG-P9"), mkg("DG-P10"), mkg("DG-P11"), mkg("DG-P12")]})
+D45 = td - _dt.timedelta(days=45)
+PS = pers(D45, mend(td)); E0 = PS[0][1]
+BL = onrent("DG-P4", 45, 1000, fuelBy="OWNER")
+blref = rget(BL)["contract"]["refNo"]
+bl = bills(BL)
+check("dispatch makes a draft bill for every period so far", [(b["periodFrom"], b["periodTo"], b["status"], b["finalBill"]) for b in bl]
+      == [(iso(x), iso(y), "DRAFT", False) for x, y in PS], bl)
+s, v0 = bill(bl[0]["id"])
+check("first bill: rent for the first period and the transport charge", s == 200 and kinds(v0) == ["RENT", "TRANSPORT"]
+      and float(v0["lines"][0]["amount"]) == shr(85000, PS[0]) and float(v0["lines"][1]["amount"]) == 12000 and v0["missingReading"] is None, v0)
+check("first line names the period, the genset and the contract", s == 200 and "DG-P4" in v0["lines"][0]["description"] and blref in v0["lines"][0]["description"]
+      and str(PS[0][1].year) in v0["lines"][0]["description"], v0["lines"][0] if s == 200 else v0)
+sub0 = Dc(str(v0["bill"]["subtotal"]))
+check("bill shows GST at the company's rate and the total", float(v0["gst"]) == float((sub0 * Dc("0.18")).quantize(Dc("0.01"), ROUND_HALF_UP))
+      and float(v0["total"]) == float(sub0 + (sub0 * Dc("0.18")).quantize(Dc("0.01"), ROUND_HALF_UP)) and v0["contractRef"] == blref and v0["customerName"] == cmetro["name"], v0)
+s, v1 = bill(bl[1]["id"])
+check("second bill waits for the month-end reading and names the genset", s == 200 and "DG-P4" in (v1["missingReading"] or "") and not ln(v1, "EXTRA_HOURS")
+      and float(ln(v1, "RENT")[0]["amount"]) == shr(85000, PS[1]) and not ln(v1, "TRANSPORT") and bills(BL)[1]["missingReading"] is True, v1)
+rd(PRIYA, BL, takenAt=at10(E0 + _dt.timedelta(days=1)), hourMeter=1400)
+v1 = bill(bl[1]["id"])[1]
+inc0 = inc_h(300, PS[0]); ext0 = max(Dc(0), Dc(400) - inc0)
+check("a reading near the month end closes the period: hours run, included and extra", v1["missingReading"] is None and float(v1["bill"]["hoursRun"]) == 400
+      and float(v1["bill"]["hoursIncluded"]) == float(inc0) and float(v1["bill"]["extraHours"]) == float(ext0) and float(v1["bill"]["openingMeter"]) == 1000
+      and float(v1["bill"]["closingMeter"]) == 1400 and float(ln(v1, "EXTRA_HOURS")[0]["amount"]) == float(ext0 * 250), (v1, inc0, ext0))
+fuel(PRIYA, BL, entryDate=iso(D45), litres=45.25, rate=92.37)
+v1 = bill(bl[1]["id"])[1]
+check("diesel of the period before is charged, rounded to paise; not on the first bill", float(ln(v1, "DIESEL")[0]["amount"]) == 4179.74 and not ln(bill(bl[0]["id"])[1], "DIESEL"), v1)
+check("deleting the reading takes the running hours off the draft again (diesel stays)", rdel(PRIYA, BL, readings(BL)[0]["id"])[0] in (200, 204)
+      and (lambda v: "DG-P4" in (v["missingReading"] or "") and not ln(v, "EXTRA_HOURS") and len(ln(v, "DIESEL")) == 1)(bill(bl[1]["id"])[1]))
+rd(PRIYA, BL, takenAt=at10(E0 + _dt.timedelta(days=1)), hourMeter=1400)
+B1 = bl[1]["id"]
+ol = lambda t, bid, body: call("POST", f"/billing/bills/{bid}/lines", t, body)
+other = {"description": "Cable hire, 20 m", "qty": 2, "uom": "nos", "rate": 750}
+check("BILLING:VIEW alone cannot add a line (403)", ol(VIKRAM, B1, other)[0] == 403)
+check("a line needs a description", msg(ol(BILLER, B1, {**other, "description": " "}), "Description"))
+check("a line needs a quantity above zero", msg(ol(BILLER, B1, {**other, "qty": 0}), "Quantity"))
+check("a line needs a rate", msg(ol(BILLER, B1, {**other, "rate": 0}), "Rate"))
+subb = float(bill(B1)[1]["bill"]["subtotal"])
+s, v = ol(BILLER, B1, other)
+OL = ln(v, "OTHER")[0]["id"] if s == 200 else None
+check("other line added after the calculated lines; subtotal follows", s == 200 and v["lines"][-1]["kind"] == "OTHER" and float(v["lines"][-1]["amount"]) == 1500
+      and round(float(v["bill"]["subtotal"]) - subb, 2) == 1500, (s, v))
+s, v = call("PUT", f"/billing/bills/{B1}/lines/{OL}", BILLER, {"description": "Goodwill discount", "qty": 1, "uom": "lot", "rate": -500})
+check("other line edited; a negative rate is a discount", s == 200 and float(ln(v, "OTHER")[0]["amount"]) == -500 and round(float(v["bill"]["subtotal"]) - subb, 2) == -500, (s, v))
+check("other line survives recalculation", (lambda v: len(ln(v, "OTHER")) == 1 and ln(v, "OTHER")[0]["id"] == OL and v["lines"][-1]["kind"] == "OTHER")(bill(B1)[1]))
+check("a calculated line cannot be edited or deleted", call("DELETE", f"/billing/bills/{B1}/lines/{ln(bill(B1)[1], 'RENT')[0]['id']}", BILLER)[0] in (400, 409))
+check("other line deleted", call("DELETE", f"/billing/bills/{B1}/lines/{OL}", BILLER)[0] == 200 and not ln(bill(B1)[1], "OTHER"))
+check("no BILLING right: bills refused (403)", call("GET", "/billing/bills", PRIYA)[0] == 403 and bill(B1, PRIYA)[0] == 403)
+check("another company cannot open our bill (404) and sees none of ours", bill(B1, OTHER_T)[0] == 404 and bills(BL, OTHER_T) == [])
+check("BILLING:VIEW opens the bill and sees every draft", bill(B1, VIKRAM)[0] == 200 and {b["id"] for b in bl} <= {b["id"] for b in call("GET", "/billing/bills", VIKRAM, params={"status": "DRAFT"})[1]})
+check("contract page lists its bills for a billing user only", len(rget(BL)["bills"]) == len(PS) and call("GET", f"/rentals/{BL}", PRIYA)[1]["bills"] == [])
+# day basis: nothing ahead, a bill once the period has ended
+DY = onrent("DG-P6", 45, 200, rentBasis="DAY", rentAmount=3000, hoursIncluded=8, extraHourRate=250, operatorCharge=500)
+ended = [x for x in pers(D45, td) if x[1] < td]
+check("day basis: no bill at dispatch", bills(DY) == [])
+check("prepare bills needs BILLING:CREATE (403)", prep(VIKRAM)[0] == 403)
+s, pr = prep(BILLER)
+dyb = bills(DY)
+check("prepare makes the day-basis bills of the periods that have ended", s == 200 and pr["created"] >= len(ended) and [(b["periodFrom"], b["periodTo"]) for b in dyb]
+      == [(iso(x), iso(y)) for x, y in ended], (s, pr, dyb))
+check("prepare twice makes nothing new", prep(BILLER)[1]["created"] == 0 and len(bills(DY)) == len(ended) and len(bills(BL)) == len(PS))
+vd = bill(dyb[0]["id"])[1]
+check("day-basis bill: rate per day, operator per day, transport once, usage of its own period awaited", kinds(vd) == ["RENT", "OPERATOR", "TRANSPORT"]
+      and float(vd["lines"][0]["qty"]) == pdays(ended[0]) and float(vd["lines"][0]["amount"]) == 3000 * pdays(ended[0])
+      and float(vd["lines"][1]["amount"]) == 500 * pdays(ended[0]) and "DG-P6" in (vd["missingReading"] or ""), vd)
+# rent already billed by hand up to a day: billing starts the day after, from that meter, without transport
+ob = bills(OP2)
+check("opening entry bills from the day after its billed-up-to date, no transport", len(ob) == 1 and ob[0]["periodFrom"] == iso(td.replace(day=1))
+      and kinds(bill(ob[0]["id"])[1]) == ["RENT", "OPERATOR"] and float(bill(ob[0]["id"])[1]["bill"]["subtotal"]) == 94000, ob)
+BS = onrent("DG-P7", 45, 700)
+check("billing start moved to the end of the dispatch month drops the first draft and the transport line", bs(ADMIN, BS, {"billedUpTo": iso(E0), "billedUpToMeter": 950})[0] == 200
+      and [b["periodFrom"] for b in bills(BS)] == [iso(x) for x, _ in PS[1:]] and kinds(bill(bills(BS)[0]["id"])[1]) == ["RENT"], bills(BS))
+# return: the open month is cut to the return day and the final bill appears
+RB = onrent("DG-P5", 45, 3000)
+rd(PRIYA, RB, takenAt=at10(E0 + _dt.timedelta(days=1)), hourMeter=3100)
+ho(ADMIN, RB, "return", {**hbody, "at": ago(0), "hourMeter": 3200, "fuelPercent": 40}); hphoto(ADMIN, RB, "return")
+check("return completed on a billed contract", hdone(ADMIN, RB, "return")[0] == 200)
+rb = bills(RB)
+PR = pers(D45, td)
+check("return cuts the open month to the return day and adds the final bill", [(b["periodFrom"], b["periodTo"], b["finalBill"]) for b in rb]
+      == [(iso(x), iso(y), False) for x, y in PR] + [(iso(PR[-1][0]), iso(td), True)], rb)
+vl = bill(rb[-2]["id"])[1]; vf = bill(rb[-1]["id"])[1]
+check("rent of the last month is for the days up to the return", float(ln(vl, "RENT")[0]["amount"]) == shr(85000, PR[-1]), vl)
+short = [l for l in ln(vf, "OTHER") if "Diesel short" in l["description"]]
+check("final bill: no rent ahead; diesel shortfall suggested without a rate", not ln(vf, "RENT") and not ln(vf, "TRANSPORT") and len(short) == 1
+      and float(short[0]["qty"]) == 48 and float(short[0]["amount"]) == 0, vf)
+if len(PR) == 2:
+    check("final bill charges the running hours of the last days, from the last month-end reading to the return", float(vf["bill"]["hoursRun"]) == 100
+          and float(vf["bill"]["openingMeter"]) == 3100 and float(vf["bill"]["closingMeter"]) == 3200 and vf["missingReading"] is None, vf)
+ho(ADMIN, BS, "return", {**hbody, "at": ago(0), "hourMeter": 1000, "fuelPercent": 80}); hphoto(ADMIN, BS, "return"); hdone(ADMIN, BS, "return")
+vfs = bill(bills(BS)[-1]["id"])[1]
+if len(PR) == 2:
+    check("usage after a billing start counts from the billed-up-to meter", vfs["bill"]["finalBill"] is True and float(vfs["bill"]["openingMeter"]) == 950
+          and float(vfs["bill"]["hoursRun"]) == 50, vfs)
+check("no shortfall line when the tank came back as full as it left", not ln(vfs, "OTHER"), vfs)
+
+print("\n== Rent bill to invoice")
+reopen = lambda t, bid, reason="Wrong rate on the contract": call("POST", f"/billing/bills/{bid}/reopen", t, {"reason": reason})
+qlist = lambda: call("GET", "/quotations", ADMIN)[1]
+invno = lambda ref: int(ref.rsplit("/", 1)[1])
+maxinv = lambda: max([invno(q["refNo"]) for q in qlist() if q["docType"] == "INVOICE" and q["refNo"].startswith(f"INV/{td.year}/")] or [0])
+bl = bills(BL)
+check("BILLING:CREATE alone cannot finalise (403)", fin(BILLER, bl[0]["id"])[0] == 403)
+check("another company cannot finalise our bill (404)", fin(OTHER_T, bl[0]["id"])[0] == 404)
+check("bills are finalised in order (409)", (lambda r: r[0] == 409 and "first" in r[1].get("message", ""))(fin(ADMIN, bl[1]["id"])))
+grant("sneha@accuratepowertech.local", ["BILLING:EDIT"])
+n0 = maxinv()
+s, f0 = fin(BILLER, bl[0]["id"])
+check("first bill finalised into the next tax invoice number", s == 200 and f0["bill"]["status"] == "FINAL" and f0["invoice"]["refNo"] == f"INV/{td.year}/{n0 + 1}"
+      and f0["bill"]["finalisedBy"] == "Sneha Joshi", (s, f0, n0))
+IV0 = f0["invoice"]["id"]
+inv = call("GET", f"/quotations/{IV0}", ADMIN)[1]
+check("invoice: tax invoice for the contract's customer, GST 18, due in 7 days, site as place", inv["docType"] == "INVOICE" and inv["businessLine"] == "GENSET"
+      and inv["customerId"] == cmetro["id"] and inv["clientName"] == cmetro["name"] and float(inv["gstPercent"]) == 18 and inv["quoteDate"] == iso(td)
+      and inv["dueDate"] == iso(td + _dt.timedelta(days=7)) and inv["projectLocation"] == rbase["siteAddress"] and inv["rentalBillId"] == bl[0]["id"], inv)
+check("invoice items are the bill lines, each with the SAC code; totals agree", [(i["equipment"], float(i["qty"]), float(i["unitPrice"]), i["hsn"]) for i in inv["items"]]
+      == [(l["description"], float(l["qty"]), float(l["rate"]), "997319") for l in f0["lines"]] and float(inv["total"]) == float(f0["total"]), (inv["items"], f0["lines"]))
+check("first invoice line names the period, the genset and the contract", "DG-P4" in inv["items"][0]["equipment"] and blref in inv["items"][0]["equipment"]
+      and "Rent for" in inv["items"][0]["equipment"])
+txt = " ".join(x["content"] or "" for x in inv["sections"])
+check("invoice text says when it is payable and has no sale-of-goods wording", "Payable by" in txt and "goods" not in txt and "18% per annum" not in txt
+      and any(x["title"] == "Bank details" for x in inv["sections"]), txt)
+check("rent invoice is in the statements list and prints", any(q["id"] == IV0 and q["rentalBillId"] == bl[0]["id"] for q in qlist())
+      and call("GET", f"/quotations/{IV0}/pdf", ADMIN, raw=True)[1][:4] == b"%PDF")
+check("rent invoice cannot be edited, duplicated, converted or deleted from statements (409)", call("PUT", f"/quotations/{IV0}", ADMIN, inv)[0] == 409
+      and call("POST", f"/quotations/{IV0}/clone", ADMIN)[0] == 409 and call("POST", f"/quotations/{IV0}/convert", ADMIN, params={"type": "PROFORMA"})[0] == 409
+      and call("DELETE", f"/quotations/{IV0}", ADMIN)[0] == 409 and call("GET", f"/quotations/{IV0}", ADMIN)[0] == 200)
+s, bi = call("GET", f"/billing/invoices/{IV0}", VIKRAM)
+check("billing user opens the rent invoice through billing", s == 200 and bi["refNo"] == f0["invoice"]["refNo"] and float(bi["total"]) == float(f0["total"])
+      and len(bi["items"]) == len(f0["lines"]) and bi["billId"] == bl[0]["id"] and bi["contractRef"] == blref, (s, bi))
+sale = next(q for q in qlist() if q["docType"] == "INVOICE" and not q["rentalBillId"])
+check("billing endpoints do not open a sale invoice (404), another company's (404) or without the right (403)", call("GET", f"/billing/invoices/{sale['id']}", VIKRAM)[0] == 404
+      and call("GET", f"/billing/invoices/{IV0}", OTHER_T)[0] == 404 and call("GET", f"/billing/invoices/{IV0}", PRIYA)[0] == 403)
+check("rent invoice PDF through billing", call("GET", f"/billing/invoices/{IV0}/pdf", ADMIN, params={"inline": "true"}, raw=True)[1][:4] == b"%PDF"
+      and call("GET", f"/billing/invoices/{IV0}/pdf", PRIYA, raw=True)[0] == 403)
+check("a finalised bill takes no more lines (409)", ol(BILLER, bl[0]["id"], other)[0] == 409)
+check("finalising twice refused (409)", fin(ADMIN, bl[0]["id"])[0] == 409)
+# two people finalise the second bill at the same moment: one invoice
+res = []
+ths = [threading.Thread(target=lambda: res.append(fin(ADMIN, bl[1]["id"])[0])) for _ in range(2)]
+[t.start() for t in ths]; [t.join() for t in ths]
+check("two finalise calls at once: one succeeds, one invoice, one number", sorted(res) == [200, 409]
+      and len([q for q in qlist() if q["rentalBillId"] == bl[1]["id"]]) == 1 and maxinv() == n0 + 2, res)
+v1 = bill(bl[1]["id"])[1]
+check("second invoice charges extra hours and diesel of the month before", {"RENT", "DIESEL"} <= set(kinds(v1)) and v1["invoice"] is not None
+      and float(call("GET", f"/quotations/{v1['invoice']['id']}", ADMIN)[1]["total"]) == float(v1["total"]), v1)
+check("a reading a final bill was worked out from cannot be deleted (409)", rdel(ADMIN, BL, readings(BL)[0]["id"])[0] == 409 and readings(BL)[0]["locked"] is True)
+check("a diesel fill on a final bill cannot be deleted (409)", fdel(ADMIN, BL, fills(BL)[0]["id"])[0] == 409 and fills(BL)[0]["locked"] is True)
+dsp = rget(BL)["dispatch"]
+dbody = {**hbody, "at": dsp["at"], "hourMeter": dsp["hourMeter"], "fuelPercent": dsp["fuelPercent"]}
+check("dispatch meter or date cannot be corrected once a bill is final (409)", ho(ADMIN, BL, "dispatch", {**dbody, "hourMeter": 990})[0] == 409
+      and ho(ADMIN, BL, "dispatch", {**dbody, "at": ago(44)})[0] == 409)
+check("other dispatch details can still be corrected", ho(ADMIN, BL, "dispatch", {**dbody, "notes": "Cable returned later"})[0] == 200)
+check("billing start and operator charge are frozen once a bill is final (409)", bs(ADMIN, BL, {"billedUpTo": iso(E0), "billedUpToMeter": 1400})[0] == 409
+      and opc(ADMIN, BL, 5000)[0] == 409)
+fuel(PRIYA, BL, entryDate=iso(D45), litres=10, rate=90)
+ho(ADMIN, BL, "return", {**hbody, "at": ago(0), "hourMeter": 1500, "fuelPercent": 80}); hphoto(ADMIN, BL, "return"); hdone(ADMIN, BL, "return")
+late = [l for b in bills(BL) if b["status"] == "DRAFT" for l in ln(bill(b["id"])[1], "DIESEL") if float(l["amount"]) == 900]
+check("a fill entered late is charged once, on a bill that is still open", len(late) == 1, [bill(b["id"])[1]["lines"] for b in bills(BL)])
+# month end without a reading
+dy0 = bills(DY)[0]["id"]
+check("no month-end reading: finalise refused naming the genset and the window (409)", (lambda r: r[0] == 409 and "DG-P6" in r[1].get("message", "")
+      and "reading" in r[1].get("message", ""))(fin(BILLER, dy0)))
+check("administrator cannot finalise either while there is no later reading (409)", fin(ADMIN, dy0, {"lateReadingReason": "Site was closed"})[0] == 409)
+if td > mend(D45) + _dt.timedelta(days=5):
+    rd(PRIYA, DY, takenAt=ago(0), hourMeter=560)
+    check("a reading after the window does not unblock an ordinary user (409)", fin(BILLER, dy0)[0] == 409)
+    check("administrator must give a reason to use the later reading", msg(fin(ADMIN, dy0), "reason"))
+    s, v = fin(ADMIN, dy0, {"lateReadingReason": "Site was closed over the month end"})
+    check("administrator finalises with the later reading and the reason is kept", s == 200 and v["bill"]["lateReadingReason"] == "Site was closed over the month end"
+          and float(v["bill"]["hoursRun"]) == 360 and float(v["bill"]["closingMeter"]) == 560 and v["invoice"] is not None, (s, v))
+# a contract with nothing to charge at the end; closing; reopening
+NM = onrent("DG-P8", 0, 100, hoursIncluded=None, extraHourRate=None, transportCharge=None)
+ho(ADMIN, NM, "return", {**hbody, "at": ago(0), "hourMeter": 100, "fuelPercent": 80}); hphoto(ADMIN, NM, "return"); hdone(ADMIN, NM, "return")
+nb = bills(NM)
+check("returned the same day: one day of rent and an empty final bill", len(nb) == 2 and nb[1]["finalBill"] is True and float(nb[0]["subtotal"]) == shr(85000, (td, td))
+      and float(nb[1]["subtotal"]) == 0 and bill(nb[1]["id"])[1]["lines"] == [], nb)
+check("contract cannot be closed before its bills are final (409)", (lambda r: r[0] == 409 and "bill" in r[1].get("message", "").lower())(call("POST", f"/rentals/{NM}/close", ADMIN)))
+n1 = maxinv()
+s, vn = fin(ADMIN, nb[0]["id"])
+NIV = vn["invoice"]["id"]
+check("final bill cannot be finalised before the rent bill (order holds)", s == 200 and invno(vn["invoice"]["refNo"]) == n1 + 1)
+s, vf = fin(ADMIN, nb[1]["id"])
+check("final bill with nothing to charge is finalised without an invoice", s == 200 and vf["bill"]["status"] == "FINAL" and vf["invoice"] is None and maxinv() == n1 + 1, (s, vf))
+check("reopening is for administrators (403)", reopen(BILLER, nb[1]["id"])[0] == 403)
+check("only the latest finalised bill can be reopened (409)", reopen(ADMIN, nb[0]["id"])[0] == 409)
+check("reopening needs a reason", msg(reopen(ADMIN, nb[1]["id"], " "), "reason"))
+check("another company cannot reopen our bill (404)", reopen(OTHER_T, nb[1]["id"])[0] == 404)
+s, v = reopen(ADMIN, nb[1]["id"])
+check("final bill reopened", s == 200 and v["bill"]["status"] == "DRAFT")
+s, v = reopen(ADMIN, nb[0]["id"])
+check("rent bill reopened: its invoice is gone and the bill is a draft again", s == 200 and v["bill"]["status"] == "DRAFT" and v["invoice"] is None
+      and call("GET", f"/quotations/{NIV}", ADMIN)[0] == 404, (s, v))
+s, vn = fin(ADMIN, nb[0]["id"])
+check("finalised again: a new number, the old one is not used again", s == 200 and invno(vn["invoice"]["refNo"]) == n1 + 2, (s, vn.get("invoice") if s == 200 else vn))
+check("bills final again and contract closed", fin(ADMIN, nb[1]["id"])[0] == 200 and call("POST", f"/rentals/{NM}/close", ADMIN)[0] == 200)
+check("nothing is reopened on a closed contract (409)", reopen(ADMIN, nb[1]["id"])[0] == 409)
+
+print("\n== Payments and credits")
+pay = lambda t, iid, **b: call("POST", f"/billing/invoices/{iid}/payments", t, b)
+refund = lambda t, iid, **b: call("POST", f"/billing/invoices/{iid}/refunds", t, b)
+ledger = lambda iid, t=None: call("GET", f"/billing/invoices/{iid}/payments", t or ADMIN)[1]
+bal = lambda iid: float(ledger(iid)["money"]["balance"])
+pdel = lambda t, pid: call("DELETE", f"/billing/payments/{pid}", t)
+qrow = lambda iid: next(q for q in qlist() if q["id"] == iid)
+T0 = float(call("GET", f"/quotations/{IV0}", ADMIN)[1]["total"])
+aquote = next(q for q in qlist() if q["docType"] == "QUOTATION")
+aprof = next((q for q in qlist() if q["docType"] == "PROFORMA"), None)
+check("a new invoice is unpaid with its whole total outstanding", ledger(IV0)["money"]["status"] == "UNPAID" and bal(IV0) == T0 and qrow(IV0)["payStatus"] == "UNPAID"
+      and float(qrow(IV0)["balance"]) == T0, ledger(IV0))
+check("payment against a quotation or a proforma refused", msg(pay(BILLER, aquote["id"], amount=100), "tax invoice")
+      and (aprof is None or msg(pay(BILLER, aprof["id"], amount=100), "tax invoice")))
+check("payment of nothing refused", msg(pay(BILLER, IV0, amount=0, tdsAmount=0), "Amount"))
+check("negative amount or TDS refused", msg(pay(BILLER, IV0, amount=-5), "Amount") and msg(pay(BILLER, IV0, amount=100, tdsAmount=-1), "TDS"))
+check("amount with three decimals refused", msg(pay(BILLER, IV0, amount=100.125), "Amount"))
+check("payment dated in the future refused", msg(pay(BILLER, IV0, amount=100, date=iso(td + _dt.timedelta(days=3))), "future"))
+check("payment above the balance refused (409)", pay(BILLER, IV0, amount=T0 + 1)[0] == 409 and pay(BILLER, IV0, amount=T0, tdsAmount=0.01)[0] == 409)
+check("BILLING:VIEW alone cannot record a payment (403); no billing right (403); another company (404)", pay(VIKRAM, IV0, amount=100)[0] == 403
+      and pay(PRIYA, IV0, amount=100)[0] == 403 and pay(OTHER_T, IV0, amount=100)[0] == 404 and call("GET", f"/billing/invoices/{IV0}/payments", OTHER_T)[0] == 404)
+IV1 = bill(bills(BL)[1]["id"])[1]["invoice"]["id"]
+T1 = float(call("GET", f"/quotations/{IV1}", ADMIN)[1]["total"])
+s, _ = pay(BILLER, IV1, amount=10000, mode="NEFT", reference="UTR 4455", note="Part payment", date=iso(td))
+m1 = ledger(IV1)
+check("part payment: status and balance follow", s == 200 and m1["money"]["status"] == "PART" and round(float(m1["money"]["balance"]), 2) == round(T1 - 10000, 2)
+      and m1["payments"][0]["mode"] == "NEFT" and m1["payments"][0]["userName"] == "Sneha Joshi" and qrow(IV1)["payStatus"] == "PART", (s, m1))
+rest = (Dc(str(T1)) - Dc("10000") - Dc("1234.56"))
+s, _ = pay(BILLER, IV1, amount=float(rest), tdsAmount=1234.56, reference="UTR 4490")
+check("amount plus TDS to the paisa settles the invoice", s == 200 and ledger(IV1)["money"]["status"] == "PAID" and bal(IV1) == 0 and float(ledger(IV1)["money"]["settled"]) == T1
+      and qrow(IV1)["payStatus"] == "PAID", ledger(IV1))
+check("nothing more can be paid on a settled invoice (409)", pay(BILLER, IV1, amount=1)[0] == 409)
+res = []
+ths = [threading.Thread(target=lambda: res.append(pay(BILLER, IV0, amount=T0)[0])) for _ in range(2)]
+[t.start() for t in ths]; [t.join() for t in ths]
+check("two payments of the whole balance at once: one is taken", sorted(res) == [200, 409] and bal(IV0) == 0 and len(ledger(IV0)["payments"]) == 1, res)
+# sale invoices take payments too, and are then protected
+SI = sale["id"]
+sq = call("GET", f"/quotations/{SI}", ADMIN)[1]
+s, _ = pay(BILLER, SI, amount=100, mode="Cash")
+check("payment against a sale invoice", s == 200 and qrow(SI)["payStatus"] == "PART" and round(float(qrow(SI)["balance"]), 2) == round(float(sq["total"]) - 100, 2), (s, qrow(SI)))
+check("an invoice with payments cannot be deleted (409)", (lambda r: r[0] == 409 and "payment" in r[1].get("message", "").lower())(call("DELETE", f"/quotations/{SI}", ADMIN)))
+check("a sale invoice cannot be edited below what is settled (409)", call("PUT", f"/quotations/{SI}", ADMIN,
+      {**sq, "items": [{"sno": 1, "equipment": "Small item", "qty": 1, "unitPrice": 10, "uom": "nos"}]})[0] == 409)
+check("an invoice with payments cannot become another kind of document (409)", call("PUT", f"/quotations/{SI}", ADMIN, {**sq, "docType": "QUOTATION"})[0] == 409)
+check("a sale invoice with payments can still be edited above the settled amount", call("PUT", f"/quotations/{SI}", ADMIN, {**sq, "poNo": "PO-7781"})[0] == 200
+      and call("GET", f"/quotations/{SI}", ADMIN)[1]["poNo"] == "PO-7781" and float(call("GET", f"/quotations/{SI}", ADMIN)[1]["settled"]) == 100)
+plist = lambda **p: call("GET", "/billing/payments", ADMIN, params=p)[1]
+check("payments list: all, by invoice number, by customer", len(plist()) >= 4 and {x["invoiceRef"] for x in plist(q=sq["refNo"])} == {sq["refNo"]}
+      and all(x["customerId"] == cmetro["id"] for x in plist(customerId=cmetro["id"])) and call("GET", "/billing/payments", PRIYA)[0] == 403)
+SP = ledger(SI)["payments"][0]["id"]
+check("deleting a payment is for administrators (403); another company (404)", pdel(BILLER, SP)[0] == 403 and pdel(OTHER_T, SP)[0] == 404)
+check("administrator deletes the payment; the invoice is unpaid again", pdel(ADMIN, SP)[0] in (200, 204) and qrow(SI)["payStatus"] == "UNPAID" and ledger(SI)["payments"] == [])
+# deposit kept against an invoice
+DP = onrent("DG-P9", 0, 300, hoursIncluded=None, extraHourRate=None)
+dep(ADMIN, DP, {"type": "RECEIVED", "amount": 50000})
+s, vd = fin(ADMIN, bills(DP)[0]["id"])
+IVD = vd["invoice"]["id"]; TD = Dc(str(vd["total"]))
+pay(BILLER, IVD, amount=float(TD - Dc("6000")))
+check("deposit adjusted against another contract's invoice refused", msg(dep(ADMIN, DP, {"type": "ADJUSTED", "amount": 1000, "invoiceId": IV1}), "invoice"))
+check("deposit refund cannot name an invoice", msg(dep(ADMIN, DP, {"type": "REFUNDED", "amount": 1000, "invoiceId": IVD}), "invoice"))
+check("deposit adjusted above the invoice balance refused (409)", dep(ADMIN, DP, {"type": "ADJUSTED", "amount": 7000, "invoiceId": IVD})[0] == 409)
+s, d = dep(PRIYA, DP, {"type": "ADJUSTED", "amount": 5000, "invoiceId": IVD, "note": "Kept against December rent"})
+check("deposit adjusted against the invoice settles it by that much", s == 200 and held(DP) == 45000 and bal(IVD) == 1000
+      and [x["source"] for x in ledger(IVD)["payments"]] == ["MANUAL", "DEPOSIT"], (s, ledger(IVD)))
+DE = [e for e in rget(DP)["deposits"] if e["type"] == "ADJUSTED"][0]["id"]
+check("deleting the deposit entry removes its payment", call("DELETE", f"/rentals/{DP}/deposits/{DE}", ADMIN)[0] == 200 and held(DP) == 50000 and bal(IVD) == 6000
+      and len(ledger(IVD)["payments"]) == 1)
+dep(ADMIN, DP, {"type": "ADJUSTED", "amount": 5000, "invoiceId": IVD})
+DPAY = [x for x in ledger(IVD)["payments"] if x["source"] == "DEPOSIT"][0]["id"]
+check("deleting the payment removes its deposit entry", pdel(ADMIN, DPAY)[0] in (200, 204) and held(DP) == 50000 and bal(IVD) == 6000
+      and not [e for e in rget(DP)["deposits"] if e["type"] == "ADJUSTED"])
+check("deposit refund while an invoice is unpaid is refused for an ordinary user, naming the invoice (409)", (lambda r: r[0] == 409
+      and vd["invoice"]["refNo"] in r[1].get("message", ""))(dep(PRIYA, DP, {"type": "REFUNDED", "amount": 1000})))
+check("administrator can refund all the same", dep(ADMIN, DP, {"type": "REFUNDED", "amount": 1000})[0] == 200 and held(DP) == 49000)
+# early return after the month was invoiced: rent credit, then money back
+ER = onrent("DG-P10", 0, 500, hoursIncluded=None, extraHourRate=None, transportCharge=None)
+s, ve = fin(ADMIN, bills(ER)[0]["id"])
+IVE = ve["invoice"]["id"]; TE = Dc(str(ve["total"]))
+pay(BILLER, IVE, amount=float(TE))
+ho(ADMIN, ER, "return", {**hbody, "at": ago(0), "hourMeter": 500, "fuelPercent": 80}); hphoto(ADMIN, ER, "return"); hdone(ADMIN, ER, "return")
+EF = bills(ER)[-1]["id"]
+net = Dc(str(shr(85000, (td, mend(td))))) - Dc(str(shr(85000, (td, td))))
+gross = net + (net * Dc("0.18")).quantize(Dc("0.01"), ROUND_HALF_UP)
+if td < mend(td):
+    check("final bill shows the rent credit it will give", float(bill(EF)[1]["bill"]["creditPreview"]) == float(gross), (bill(EF)[1]["bill"], gross))
+    check("no credit before the final bill is final", bal(IVE) == 0)
+    s, v = fin(ADMIN, EF)
+    lg = ledger(IVE)
+    check("finalising the final bill credits the unused days with their GST: the customer is in credit", s == 200 and v["invoice"] is None
+          and float(lg["money"]["balance"]) == -float(gross) and lg["money"]["status"] == "CREDIT" and lg["payments"][-1]["source"] == "RENT_CREDIT"
+          and "early return" in lg["payments"][-1]["note"] and f"{(mend(td) - td).days} days" in lg["payments"][-1]["note"].replace("1 day)", "1 days)"), (s, lg))
+    check("refund cannot exceed the credit (409)", refund(BILLER, IVE, amount=float(gross) + 1)[0] == 409)
+    check("refund needs BILLING:CREATE (403)", refund(VIKRAM, IVE, amount=10)[0] == 403)
+    s, _ = refund(BILLER, IVE, amount=float(gross), mode="NEFT", reference="UTR 9001")
+    check("refund of the credit brings the invoice back to settled", s == 200 and bal(IVE) == 0 and ledger(IVE)["money"]["status"] == "PAID"
+          and ledger(IVE)["payments"][-1]["source"] == "REFUND")
+    check("no refund where nothing is in credit (409)", refund(BILLER, IVE, amount=1)[0] == 409 and refund(BILLER, IV1, amount=1)[0] == 409)
+    check("final bill cannot be reopened once its credit was refunded (409)", (lambda r: r[0] == 409 and "refund" in r[1].get("message", "").lower())(reopen(ADMIN, EF)))
+    check("a rent credit is removed only by reopening its bill (409)", pdel(ADMIN, [x for x in ledger(IVE)["payments"] if x["source"] == "RENT_CREDIT"][0]["id"])[0] == 409)
+    pdel(ADMIN, ledger(IVE)["payments"][-1]["id"])
+    check("after the refund entry is deleted the final bill reopens and the credit goes", reopen(ADMIN, EF)[0] == 200 and bal(IVE) == 0
+          and [x["source"] for x in ledger(IVE)["payments"]] == ["MANUAL"])
+    check("an invoice with payments keeps its bill from being reopened (409)", (lambda r: r[0] == 409 and "payment" in r[1].get("message", "").lower())(reopen(ADMIN, bills(ER)[0]["id"])))
+    check("finalised again: the credit is given again, once", fin(ADMIN, EF)[0] == 200 and bal(IVE) == -float(gross)
+          and len([x for x in ledger(IVE)["payments"] if x["source"] == "RENT_CREDIT"]) == 1)
+# return entered late, dated back across a month end: every month invoiced beyond it is credited
+if D45 + _dt.timedelta(days=1) <= mend(D45) and len(PS) == 2:
+    BD = onrent("DG-P11", 45, 800, hoursIncluded=None, extraHourRate=None, transportCharge=None)
+    check("both months invoiced", finall(BD) and len(bills(BD)) == 2)
+    ho(ADMIN, BD, "return", {**hbody, "at": ago(44), "hourMeter": 800, "fuelPercent": 80}); hphoto(ADMIN, BD, "return")
+    check("return dated back into the first month accepted", hdone(ADMIN, BD, "return")[0] == 200)
+    bb = bills(BD)
+    R44 = D45 + _dt.timedelta(days=1)
+    n0c = Dc(str(shr(85000, PS[0]))) - Dc(str(shr(85000, (D45, R44))))
+    g0 = n0c + (n0c * Dc("0.18")).quantize(Dc("0.01"), ROUND_HALF_UP)
+    g1 = Dc("85000") + Dc("15300")
+    check("both invoiced months stay, the final bill is for the two days on rent", [(b["periodFrom"], b["periodTo"], b["finalBill"], b["status"]) for b in bb]
+          == [(iso(D45), iso(PS[0][1]), False, "FINAL"), (iso(D45), iso(R44), True, "DRAFT"), (iso(PS[1][0]), iso(PS[1][1]), False, "FINAL")], bb)
+    check("credit preview covers the rest of the first month and the whole second month", float(bill(bb[1]["id"])[1]["bill"]["creditPreview"]) == float(g0 + g1), bill(bb[1]["id"])[1]["bill"])
+    check("two credits written, one per invoice; rent invoiced less credits equals rent for the days on rent", fin(ADMIN, bb[1]["id"])[0] == 200
+          and bal(bill(bb[0]["id"])[1]["invoice"]["id"]) == float(Dc(str(bb[0]["total"])) - g0) and bal(bill(bb[2]["id"])[1]["invoice"]["id"]) == 0
+          and abs(float(Dc(str(bb[0]["total"])) - g0) - float((lambda u: u + (u * Dc("0.18")).quantize(Dc("0.01"), ROUND_HALF_UP))(Dc(str(shr(85000, (D45, R44))))))) <= 0.011,
+          (ledger(bill(bb[0]["id"])[1]["invoice"]["id"]), ledger(bill(bb[2]["id"])[1]["invoice"]["id"])))
+    check("contract with credits closes", call("POST", f"/rentals/{BD}/close", ADMIN)[0] == 200)
+
+print("\n== Dues and statement")
+dues = lambda t=None, **p: call("GET", "/billing/dues", t or ADMIN, params=p)
+s, du = dues()
+rowsum = lambda rows: round(sum(float(r["balance"]) for r in rows), 2)
+check("dues list: every invoice with something open, and their sum", s == 200 and all(float(r["balance"]) != 0 for r in du["rows"])
+      and round(float(du["totalBalance"]), 2) == rowsum(du["rows"]) and len(du["rows"]) >= 3, (s, du if s != 200 else du["totalBalance"]))
+dref = {r["invoiceId"]: r for r in du["rows"]}
+check("a settled invoice is not on the dues list; an unpaid sale invoice is, without a contract", IV1 not in dref and IV0 not in dref and SI in dref
+      and dref[SI]["rentInvoice"] is False and dref[SI]["contractRef"] is None and float(dref[SI]["balance"]) == float(sq["total"]), dref.get(SI))
+check("a rent invoice on the dues list names its contract", IVD in dref and dref[IVD]["rentInvoice"] is True and dref[IVD]["contractRef"] == rget(DP)["contract"]["refNo"]
+      and float(dref[IVD]["balance"]) == 6000, dref.get(IVD))
+bk = du["buckets"]
+check("ageing buckets add up to what is owed; credits are shown apart", round(sum(float(bk[k]) for k in ("notDue", "d1_30", "d31_60", "d61_90", "over90")), 2)
+      == round(sum(float(r["balance"]) for r in du["rows"] if float(r["balance"]) > 0), 2)
+      and round(float(du["credit"]), 2) == round(-sum(float(r["balance"]) for r in du["rows"] if float(r["balance"]) < 0), 2), (bk, du["credit"]))
+if td < mend(td):
+    check("an invoice in credit shows on the dues list with a negative balance", IVE in dref and float(dref[IVE]["balance"]) == -float(gross), dref.get(IVE))
+sq2 = call("GET", f"/quotations/{SI}", ADMIN)[1]
+call("PUT", f"/quotations/{SI}", ADMIN, {**sq2, "dueDate": iso(td - _dt.timedelta(days=40))})
+du2 = dues()[1]
+r40 = next(r for r in du2["rows"] if r["invoiceId"] == SI)
+check("an invoice 40 days past its due date is in the 31 to 60 days bucket", r40["daysOverdue"] == 40 and float(du2["buckets"]["d31_60"]) >= float(r40["balance"])
+      and float(du2["buckets"]["d31_60"]) - float(bk["d31_60"]) == float(r40["balance"]), (r40, du2["buckets"], bk))
+ov = dues(overdueOnly="true")[1]
+check("overdue only: just the invoices past their due date", SI in {r["invoiceId"] for r in ov["rows"]} and all(r["daysOverdue"] > 0 for r in ov["rows"])
+      and round(float(ov["totalBalance"]), 2) == rowsum(ov["rows"]), ov)
+check("dues by customer and by invoice number", all(r["customerId"] == cmetro["id"] for r in dues(customerId=cmetro["id"])[1]["rows"])
+      and SI in [r["invoiceId"] for r in dues(q=sq["refNo"])[1]["rows"]] and all(sq["refNo"] in r["refNo"] for r in dues(q=sq["refNo"])[1]["rows"])
+      and dues(q="no such invoice anywhere")[1]["rows"] == [])
+cput(duesFromDate=iso(td + _dt.timedelta(days=1)))
+check("invoices dated before the dues-from date are left out", dues()[1]["rows"] == [] and float(dues()[1]["totalBalance"]) == 0)
+cput(duesFromDate=iso(td - _dt.timedelta(days=400)))
+check("and are back when the date is moved back", round(float(dues()[1]["totalBalance"]), 2) == round(float(du2["totalBalance"]), 2))
+check("dues: no billing right (403); another company sees none of ours", dues(PRIYA)[0] == 403 and dues(OTHER_T)[1]["rows"] == [])
+stmt = lambda cid, t=None, **p: call("GET", f"/customers/{cid}/statement", t or ADMIN, params=p)
+check("a bill row carries what is still open on its invoice", bills(DP)[0]["payStatus"] == "PART" and float(bills(DP)[0]["balance"]) == 6000
+      and [b["payStatus"] for b in bills(FU) if b["status"] == "DRAFT"][:1] == [None], bills(DP)[0])
+s, st = stmt(cmetro["id"])
+fy = _dt.date(td.year if td.month >= 4 else td.year - 1, 4, 1)
+tot = lambda k: sum(float(r[k] or 0) for r in st["rows"])
+check("statement: this financial year by default, running balance adds up", s == 200 and st["from"] == iso(fy) and st["to"] == iso(td)
+      and round(float(st["closing"]), 2) == round(float(st["opening"]) + tot("debit") - tot("credit") - tot("tds"), 2)
+      and round(float(st["rows"][-1]["balance"]), 2) == round(float(st["closing"]), 2), (s, st if s != 200 else (st["opening"], st["closing"])))
+check("statement closing balance equals the customer's dues", round(float(st["closing"]), 2) == rowsum(dues(customerId=cmetro["id"])[1]["rows"]), st["closing"])
+skinds = {r["kind"] for r in st["rows"]}
+check("statement shows invoices, payments with TDS and deposit settlements", {"INVOICE", "PAYMENT"} <= skinds and any(float(r["tds"] or 0) == 1234.56 for r in st["rows"])
+      and any(r["ref"] == vd["invoice"]["refNo"] and r["kind"] == "INVOICE" and float(r["debit"]) == float(TD) for r in st["rows"]), skinds)
+if td < mend(td):
+    check("statement shows the rent credit with the days it covers", any(r["kind"] == "RENT_CREDIT" and "early return" in r["description"] and float(r["credit"]) == float(gross)
+          for r in st["rows"]), [r for r in st["rows"] if r["kind"] == "RENT_CREDIT"])
+heldsum = round(sum(float(r["depositHeld"]) for r in call("GET", "/rentals", ADMIN)[1] if r["customerId"] == cmetro["id"] and r["status"] != "CLOSED"), 2)
+check("statement shows the deposit held apart from the balance", round(float(st["depositHeld"]), 2) == heldsum and heldsum >= 49000, (st["depositHeld"], heldsum))
+s, st2 = stmt(cmetro["id"], **{"from": iso(td + _dt.timedelta(days=2)), "to": iso(td + _dt.timedelta(days=3))})
+check("a later date range carries everything in its opening balance", s == 200 and st2["rows"] == [] and float(st2["opening"]) == float(st["closing"]) == float(st2["closing"]), st2)
+check("statement range must be in order", msg(stmt(cmetro["id"], **{"from": iso(td), "to": iso(td - _dt.timedelta(days=5))}), "From"))
+check("statement: no billing right (403); another company's customer (404)", stmt(cmetro["id"], PRIYA)[0] == 403 and stmt(cmetro["id"], OTHER_T)[0] == 404)
+check("statement PDF downloads; needs the billing right", call("GET", f"/customers/{cmetro['id']}/statement/pdf", ADMIN, raw=True)[1][:4] == b"%PDF"
+      and call("GET", f"/customers/{cmetro['id']}/statement/pdf", PRIYA, raw=True)[0] == 403)
+s, todo = call("GET", "/billing/todo", ADMIN)
+check("to do: draft bills, contracts without a recent reading, contracts without a billing start", s == 200
+      and {b["id"] for b in bills(FU) if b["status"] == "DRAFT"} <= {b["id"] for b in todo["drafts"]} and FU in {r["contractId"] for r in todo["readingsOverdue"]}
+      and DP not in {r["contractId"] for r in todo["readingsOverdue"]} and todo["billingStartMissing"] == [], (s, todo if s != 200 else list(todo)))
+fur = next(r for r in todo["readingsOverdue"] if r["contractId"] == FU)
+check("a contract without a reading says since when", fur["days"] == 40 and fur["gensetCode"] == "DG-P3" and fur["lastReading"] == iso(td - _dt.timedelta(days=40)), fur)
+s, db = call("GET", "/dashboard/billing", ADMIN)
+check("dashboard figures for billing", s == 200 and db["draftBills"] == len(todo["drafts"]) and db["readingsOverdue"] == len(todo["readingsOverdue"])
+      and round(float(db["overdueAmount"]), 2) == rowsum(ov["rows"]), (s, db))
+res = []
+ths = [threading.Thread(target=lambda u=u: res.append(call("GET", u, ADMIN)[0])) for u in ["/billing/todo", "/billing/bills", "/dashboard/billing", "/billing/bills"] * 6]
+[t.start() for t in ths]; [t.join() for t in ths]
+check("to-do, bill list and dashboard read at the same moment all answer (no deadlock)", res.count(200) == len(ths), res)
+check("to do and dashboard figures need the billing right (403)", call("GET", "/billing/todo", PRIYA)[0] == 403 and call("GET", "/dashboard/billing", PRIYA)[0] == 403)
+
+print("\n== Review fixes")
+gid.update({g["code"]: g["id"] for g in [mkg("DG-R1"), mkg("DG-R2"), mkg("DG-R3"), mkg("DG-R4")]})
+at_day = lambda d, h=18: _dt.datetime.combine(d, _dt.time(h, 0)).isoformat()
+# a read that waits on the contract while the bill is finalised must not turn it back into a draft
+RC = onrent("DG-R1", 45, 1000, hoursIncluded=None, extraHourRate=None, transportCharge=None)
+for b in [b for b in bills(RC) if b["status"] == "DRAFT"][:2]:
+    out = []
+    rd_ths = [threading.Thread(target=lambda u=u: out.append(call("GET", u, ADMIN)[0])) for u in [f"/billing/bills/{b['id']}", "/billing/todo", f"/rentals/{RC}"] * 5]
+    [t.start() for t in rd_ths]
+    fr = fin(ADMIN, b["id"])
+    [t.join() for t in rd_ths]
+    v = bill(b["id"])[1]
+    check("a finalise racing reads of the same bill stays final, with its one invoice", fr[0] == 200 and v["bill"]["status"] == "FINAL" and v["invoice"] is not None
+          and v["invoice"]["id"] == fr[1]["invoice"]["id"] and set(out) == {200}, (fr[0], v["bill"]["status"], v.get("invoice"), out))
+if D45 + _dt.timedelta(days=1) <= mend(D45) and len(PS) == 2:
+    # metered, month basis: the second bill has invoiced the first month's hours; a return dated back into the first month is refused
+    RM = onrent("DG-R2", 45, 1000, hoursIncluded=300, extraHourRate=250, transportCharge=None)
+    rd(ADMIN, RM, takenAt=at_day(E0), hourMeter=1400)
+    s, r = rd(ADMIN, RM, takenAt=ago(0, 2), hourMeter=15400)
+    s2, r2 = rd(ADMIN, RM, takenAt=ago(0, 1), hourMeter=1540)
+    check("a reading below a mistyped one says to delete the mistyped one, not to record a meter replacement", s == 200 and s2 == 400
+          and "delete" in r2.get("message", "").lower() and "replaced" not in r2.get("message", "").lower(), r2)
+    rdel(ADMIN, RM, r["id"] if isinstance(r, dict) and "id" in r else readings(RM)[-1]["id"])
+    check("metered month bills finalised", finall(RM) and all(b["status"] == "FINAL" for b in bills(RM)), bills(RM))
+    r = ho(ADMIN, RM, "return", {**hbody, "at": at_day(E0, 20), "hourMeter": 1400, "fuelPercent": 80})
+    check("metered: a return dated before the month whose hours are already invoiced is refused, naming the bill to reopen", r[0] == 409 and "reopen" in r[1].get("message", "").lower(), r)
+    # day basis: the first period is invoiced for every day; a return dated inside it is refused
+    RY = onrent("DG-R3", 45, 200, rentBasis="DAY", rentAmount=3000, hoursIncluded=None, extraHourRate=None, transportCharge=None)
+    prep(ADMIN)
+    yb = [b for b in bills(RY) if b["periodTo"] == iso(PS[0][1])]
+    check("day basis first period finalised", len(yb) == 1 and finall(RY) is not False and bill(yb[0]["id"])[1]["bill"]["status"] == "FINAL", bills(RY))
+    r = ho(ADMIN, RY, "return", {**hbody, "at": ago(44), "hourMeter": 300, "fuelPercent": 80})
+    check("day basis: a return dated inside a period already invoiced is refused, naming the bill to reopen", r[0] == 409 and "reopen" in r[1].get("message", "").lower(), r)
+    # month basis: a bill finalised after the return was worked out from it; the return can then no longer be corrected
+    RT = onrent("DG-R4", 45, 500, hoursIncluded=None, extraHourRate=None, transportCharge=None)
+    first = [b for b in bills(RT) if b["periodFrom"] == iso(PS[0][0])][0]
+    fin(ADMIN, first["id"])
+    s, rr = rd(ADMIN, RT, takenAt=ago(3), hourMeter=520)
+    ho(ADMIN, RT, "return", {**hbody, "at": ago(2), "hourMeter": 530, "fuelPercent": 80}); hphoto(ADMIN, RT, "return")
+    check("returned", hdone(ADMIN, RT, "return")[0] == 200)
+    rid = readings(RT)[-1]["id"]
+    check("after the genset is back only an administrator deletes a reading (403 for its author)", rdel(BILLER, RT, rid)[0] in (403,))
+    check("administrator deletes a site reading no bill used after the genset is back", rdel(ADMIN, RT, rid)[0] == 200 and readings(RT) == [], readings(RT))
+    cut = [b for b in bills(RT) if not b["finalBill"] and b["status"] == "DRAFT"]
+    check("the month cut at the return is finalised after the return", len(cut) == 1 and fin(ADMIN, cut[0]["id"])[0] == 200, bills(RT))
+    r = ho(ADMIN, RT, "return", {**hbody, "at": ago(0, 1), "hourMeter": 530, "fuelPercent": 80})
+    check("a return used by a bill finalised after it cannot be corrected until that bill is reopened", r[0] == 409 and "reopen" in r[1].get("message", "").lower(), r)
+# invoices dated before the dues-from date carry no pay status
+cput(duesFromDate=iso(td + _dt.timedelta(days=1)))
+check("an invoice dated before the dues-from date shows no pay status in the list or on its page", qrow(SI)["payStatus"] is None
+      and call("GET", f"/quotations/{SI}", ADMIN)[1].get("payStatus") is None, (qrow(SI)["payStatus"], call("GET", f"/quotations/{SI}", ADMIN)[1].get("payStatus")))
+cput(duesFromDate=iso(td - _dt.timedelta(days=400)))
+# a sale invoice without a due date ages from its invoice date
+s, nq = quote(ADMIN, "Late Payer Ltd", "Bhosari", 5, [("Panel", "540W", "Waaree", 1, 10000, None)])
+s, nInv = call("POST", f"/quotations/{nq['id']}/convert", ADMIN, params={"type": "INVOICE"})
+body = call("GET", f"/quotations/{nInv['id']}", ADMIN)[1]
+body.update({"quoteDate": iso(td - _dt.timedelta(days=40)), "dueDate": None})
+s, up = call("PUT", f"/quotations/{nInv['id']}", ADMIN, body)
+row = next((r for r in dues()[1]["rows"] if r["invoiceId"] == nInv["id"]), None)
+check("a sale invoice without a due date counts days overdue from its invoice date", s == 200 and row is not None and row["daysOverdue"] == 40, (s, row))
 
 ok = sum(1 for r in results if r[0]); bad = [r for r in results if not r[0]]
 print(f"\n{ok}/{len(results)} checks passed")

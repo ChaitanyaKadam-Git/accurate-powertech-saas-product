@@ -22,6 +22,7 @@ public class Quotation {
     private String pdfTitle;                // overrides the built-in PDF title when set
     private boolean showCover = true;
     private boolean showLetter = true;
+    private Long rentalBillId;              // tax invoice made from a rent bill: changed only through that bill
     private Long sourceId;                  // proforma / invoice: the document it was created from
     private String poNo;                    // customer's purchase order reference, printed on invoices
     private java.time.LocalDate dueDate;    // invoices: payment due date
@@ -66,6 +67,10 @@ public class Quotation {
     private List<QuoteSection> sections = new ArrayList<>();
 
     // computed, serialized to JSON
+    // tax invoices only, filled in when the document is read: what has been settled against it
+    @Transient @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY) private BigDecimal settled, balance;
+    @Transient @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY) private String payStatus;
+
     public BigDecimal getSubtotal() {
         return items.stream().map(QuoteItem::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
     }

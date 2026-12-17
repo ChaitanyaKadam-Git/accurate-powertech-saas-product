@@ -32,6 +32,15 @@ import { ImagePickerComponent } from './image-picker.component';
         </div>
       </div>
       <div class="card">
+        <div class="card-h"><div><h3>Rent billing</h3><p>Used when a rent bill is finalised into a tax invoice, and by the dues list. Confirm the GST rate and SAC code with your accountant.</p></div></div>
+        <div class="grid">
+          <label>GST on rent (%)<input type="number" min="0" max="28" step="0.01" [(ngModel)]="c.rentGstPercent" /></label>
+          <label>SAC code printed on rent invoices<input [(ngModel)]="c.rentSacCode" maxlength="8" inputmode="numeric" placeholder="997319" /></label>
+          <label>Invoice payable within (days)<input type="number" min="0" max="180" step="1" [(ngModel)]="c.invoiceCreditDays" /></label>
+          <label>Dues counted from<input type="date" [(ngModel)]="c.duesFromDate" /><span class="muted small">Tax invoices dated earlier stay out of the dues list and customer statements.</span></label>
+        </div>
+      </div>
+      <div class="card">
         <div class="card-h"><div><h3>Images</h3><p>Logo and default cover image used by new statements. The saved diagram is only offered in the quotation editor (button "Use saved company diagram"); it is never added automatically.</p></div></div>
         <div class="grid3">
           <image-picker label="Logo (top right of every page)" [key]="c.logoKey" (keyChange)="c.logoKey = $event" />

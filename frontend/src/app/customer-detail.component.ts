@@ -4,10 +4,11 @@ import { ActivatedRoute, RouterLink } from '@angular/router';
 import { Api, CustomerHistory, EnquiryRow, lineOf } from './api';
 import { AuthService } from './auth';
 import { IconComponent } from './icon.component';
+import { CustomerStatementComponent } from './customer-statement.component';
 
 /** One customer: contact details, every enquiry (customer flow) and every statement, with totals. */
 @Component({
-    imports: [DatePipe, DecimalPipe, RouterLink, IconComponent],
+    imports: [DatePipe, DecimalPipe, RouterLink, IconComponent, CustomerStatementComponent],
     template: `
     <p><a routerLink="/customers">&larr; All customers</a></p>
     @if (h; as h) {
@@ -24,6 +25,7 @@ import { IconComponent } from './icon.component';
         <div class="stat green"><span class="ic"><app-icon name="check" /></span><div><small>Orders</small><b>{{ orders }}</b></div></div>
         <div class="stat violet"><span class="ic"><app-icon name="file" /></span><div><small>Statements</small><b>{{ h.statements.length }}</b></div></div>
         <div class="stat amber"><span class="ic"><app-icon name="cash" /></span><div><small>Order value</small><b>&#8377;{{ orderValue | number: '1.0-0' }}</b></div></div>
+        @if (balance !== null) { <div class="stat" [class.red]="balance > 0" [class.green]="balance <= 0"><span class="ic"><app-icon name="cash" /></span><div><small>{{ balance < 0 ? 'In credit' : 'Balance due' }}</small><b>&#8377;{{ abs(balance) | number: '1.0-0' }}</b></div></div> }
       </div>
 
       <div class="card">
@@ -64,6 +66,7 @@ import { IconComponent } from './icon.component';
         </table></div>
         @if (!h.statements.length) { <p class="muted">No statements yet.</p> }
       </div>
+      @if (auth.can('BILLING', 'VIEW')) { <customer-statement [customerId]="h.customer.id!" [customerCode]="h.customer.code || ''" (loaded)="balance = $event.closing" /> }
     }
     @if (error) { <p class="error">{{ error }}</p> }
   `
@@ -76,6 +79,7 @@ export class CustomerDetailComponent implements OnInit {
   h: CustomerHistory | null = null;
   enquiries: EnquiryRow[] = [];
   error = '';
+  balance: number | null = null; abs = Math.abs;
 
   won(e: EnquiryRow) { return ['ORDER', 'DELIVERED', 'INSTALLED', 'COMMISSIONED'].includes(e.stage); }
   get orders() { return this.enquiries.filter(e => this.won(e)).length; }
@@ -85,6 +89,7 @@ export class CustomerDetailComponent implements OnInit {
   ngOnInit() {
     this.route.paramMap.subscribe(p => {
       const id = +p.get('id')!;
+      this.balance = null;
       this.api.customerHistory(id).subscribe({ next: h => (this.h = h), error: e => (this.error = e.error?.message || 'Could not load the customer') });
       this.api.enquiries({ customerId: String(id) }).subscribe({ next: r => (this.enquiries = r), error: () => (this.enquiries = []) });
     });

@@ -34,6 +34,12 @@ public class RentalService {
         return c;
     }
 
+    /** True once a bill of the contract is finalised: from then on its billing basis is frozen. */
+    public boolean hasFinalBill(Long contractId) {
+        Long n = em.createQuery("select count(b) from RentalBill b where b.contractId = :c and b.status = 'FINAL'", Long.class).setParameter("c", contractId).getSingleResult();
+        return n != null && n > 0;
+    }
+
     public RentalContract find(Long id, AuthUser me) {
         return contracts.findByIdAndTenantId(id, me.tenantId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Rental contract not found"));
     }
@@ -84,12 +90,14 @@ public class RentalService {
     }
 
     /** RETURNED -> CLOSED, once no deposit is held any more. */
-    public RentalContract close(AuthUser me, Long contractId) {
+    /** billsSettled is the billing side's own check (every bill final); it runs after the rules of the contract itself. */
+    public RentalContract close(AuthUser me, Long contractId, java.util.function.Consumer<RentalContract> billsSettled) {
         RentalContract c = lock(contractId, me);
         if (c.statusValue() != RentalStatus.RETURNED) throw conflict("A contract can be closed only after the genset has been returned.");
         BigDecimal held = depositHeld(c.getId());
         if (held.signum() != 0) throw conflict("Rs. " + held.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
                 + " of deposit is still held. Adjust or refund it before closing the contract.");
+        billsSettled.accept(c);
         c.setStatus(RentalStatus.CLOSED.name());
         c.setUpdatedAt(Instant.now());
         save(c);

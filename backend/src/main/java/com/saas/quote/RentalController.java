@@ -35,6 +35,10 @@ public class RentalController {
     private final AuditService audit;
     private final NumberingLock numbering;
     private final RentalHandoverService handovers;
+    private final RentalReadingService readingService;
+    private final RentalFuelEntryRepo fuelEntries;
+    private final RentalBillService billService;
+    private final InvoicePaymentService payments;
 
     record Save(Long customerId, Long enquiryId, Long quotationId, Long gensetId, String siteAddress, String siteContact, String sitePhone,
                 LocalDate startDate, LocalDate expectedEndDate, String rentBasis, BigDecimal rentAmount, BigDecimal hoursIncluded,
@@ -44,15 +48,18 @@ public class RentalController {
     record Opening(Long customerId, Long enquiryId, Long gensetId, String siteAddress, String siteContact, String sitePhone, LocalDate startDate,
                    LocalDate expectedEndDate, String rentBasis, BigDecimal rentAmount, BigDecimal hoursIncluded, BigDecimal extraHourRate,
                    String fuelBy, BigDecimal depositRequired, BigDecimal transportCharge, BigDecimal operatorCharge, LocalDate signedOn,
-                   String notes, BigDecimal openingHourMeter) {}
-    record DepositSave(String type, BigDecimal amount, LocalDate date, String mode, String reference, String note) {}
+                   String notes, BigDecimal openingHourMeter, LocalDate billedUpTo, BigDecimal billedUpToMeter) {}
+    record BillingStart(LocalDate billedUpTo, BigDecimal billedUpToMeter) {}
+    record OperatorCharge(BigDecimal operatorCharge) {}
+    record DepositSave(String type, BigDecimal amount, LocalDate date, String mode, String reference, String note, Long invoiceId) {}
     record Row(Long id, String refNo, String status, String statusLabel, Long customerId, String customerName, Long gensetId, String gensetCode,
                BigDecimal kva, LocalDate startDate, LocalDate expectedEndDate, String rentBasis, BigDecimal rentAmount, BigDecimal depositRequired,
                BigDecimal depositHeld) {}
     record Ref(Long id, String refNo) {}
     record Detail(RentalContract contract, Customer customer, GensetUnit genset, String statusLabel, BigDecimal depositHeld,
                   List<RentalDepositEntry> deposits, RentalHandoverService.View dispatch, RentalHandoverService.View returned, List<RentalContractPhoto> photos, Ref quotationRef,
-                  Ref enquiryRef, List<String> actions) {}
+                  Ref enquiryRef, List<String> actions, List<RentalReadingService.ReadingView> readings,
+                  List<RentalFuelEntry> fuelEntries, List<RentalBillService.Row> bills) {}
 
     // ------------------------------------------------------------------ read
     @GetMapping @Requires(module = AppModule.RENTALS, right = Right.VIEW)
@@ -136,10 +143,19 @@ public class RentalController {
         if (in.startDate() == null) throw bad("Start date is required");
         if (in.startDate().isAfter(LocalDate.now())) throw bad("Start date cannot be in the future for a rental that is already running");
         if (in.openingHourMeter() == null) throw bad("Hour meter when the genset went out is required");
+        // rent and usage up to this day were billed by hand: billing here starts the day after, from this meter
+        LocalDate upTo = in.billedUpTo() != null ? in.billedUpTo() : LocalDate.now().withDayOfMonth(1).minusDays(1);
+        if (upTo.isBefore(in.startDate())) upTo = in.startDate();
+        checkBillingStart(upTo, in.billedUpToMeter(), in.startDate(), in.openingHourMeter());
         Detail d = create(me, new Save(in.customerId(), in.enquiryId(), null, in.gensetId(), in.siteAddress(), in.siteContact(), in.sitePhone(),
                 in.startDate(), in.expectedEndDate(), in.rentBasis(), in.rentAmount(), in.hoursIncluded(), in.extraHourRate(), in.fuelBy(),
                 in.depositRequired(), in.transportCharge(), in.operatorCharge(), in.signedOn(), in.notes()));
         handovers.opening(me, d.contract(), in.openingHourMeter());
+        RentalContract oc = service.lock(d.contract().getId(), me);
+        oc.setBilledUpTo(upTo);
+        oc.setBilledUpToMeter(in.billedUpToMeter());
+        repo.saveAndFlush(oc);
+        billService.ensure(oc);
         return detail(service.find(d.contract().getId(), me), me);
     }
 
@@ -167,6 +183,48 @@ public class RentalController {
         return detail(repo.save(c), me);
     }
 
+    /** Where billing starts for a contract that was already running, or already billed by hand, before bills were made here. */
+    @PutMapping("/{id}/billing-start") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
+    public Detail billingStart(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody BillingStart in) {
+        if (!me.admin()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only an administrator can set where billing starts");
+        RentalContract c = service.lock(id, me);
+        RentalHandoverService.View out = handovers.view(c.getId(), RentalHandover.DISPATCH);
+        if (out == null || !out.completed()) throw RentalService.conflict("Billing start can be set only after the genset has been dispatched.");
+        if (service.hasFinalBill(c.getId())) throw RentalService.conflict("A bill of this contract is already finalised. Billing start can no longer change.");
+        if (in.billedUpTo() == null) throw bad("Billed up to date is required");
+        checkBillingStart(in.billedUpTo(), in.billedUpToMeter(), out.at() == null ? c.getStartDate() : out.at().toLocalDate(), out.hourMeter());
+        c.setBilledUpTo(in.billedUpTo());
+        c.setBilledUpToMeter(in.billedUpToMeter());
+        c.setUpdatedAt(Instant.now());
+        audit.log(me, AppModule.RENTALS, "BILLING_START", "RentalContract", c.getId(), c.getRefNo() + ": billed outside up to " + in.billedUpTo()
+                + ", hour meter " + in.billedUpToMeter().toPlainString());
+        repo.saveAndFlush(c);
+        billService.ensure(c);
+        return detail(c, me);
+    }
+
+    private static void checkBillingStart(LocalDate upTo, BigDecimal meter, LocalDate dispatched, BigDecimal dispatchMeter) {
+        if (upTo.isAfter(LocalDate.now())) throw bad("Billed up to date cannot be in the future");
+        if (dispatched != null && upTo.isBefore(dispatched)) throw bad("Billed up to date cannot be before the genset went out");
+        if (meter == null) throw bad("Hour meter on the billed up to date is required");
+        if (!GensetImportService.validMeter(meter)) throw bad("Hour meter on the billed up to date must be zero or more, with at most one decimal");
+        if (dispatchMeter != null && meter.compareTo(dispatchMeter) < 0) throw bad("Hour meter on the billed up to date cannot be below the hour meter when the genset went out");
+    }
+
+    /** Phase 1 stored the operator charge without saying per month or per day; it can be put right until the first bill is final. */
+    @PutMapping("/{id}/operator-charge") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
+    public Detail operatorCharge(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody OperatorCharge in) {
+        if (!me.admin()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only an administrator can correct the operator charge after dispatch");
+        RentalContract c = service.lock(id, me);
+        if (service.hasFinalBill(c.getId())) throw RentalService.conflict("A bill of this contract is already finalised. The operator charge can no longer change.");
+        if (in.operatorCharge() != null && (in.operatorCharge().signum() < 0 || in.operatorCharge().scale() > 2)) throw bad("Operator charge must be zero or more, with at most two decimals");
+        BigDecimal old = c.getOperatorCharge();
+        c.setOperatorCharge(in.operatorCharge());
+        c.setUpdatedAt(Instant.now());
+        audit.log(me, AppModule.RENTALS, "EDIT", "RentalContract", c.getId(), c.getRefNo() + ": operator charge " + old + " -> " + in.operatorCharge());
+        return detail(repo.save(c), me);
+    }
+
     @PostMapping("/{id}/confirm") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
     public Detail confirm(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return detail(service.confirm(me, id), me); }
 
@@ -177,7 +235,7 @@ public class RentalController {
     public Detail cancel(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return detail(service.cancel(me, id), me); }
 
     @PostMapping("/{id}/close") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
-    public Detail close(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return detail(service.close(me, id), me); }
+    public Detail close(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return detail(service.close(me, id, billService::closeGuard), me); }
 
     @DeleteMapping("/{id}") @Requires(module = AppModule.RENTALS, right = Right.DELETE)
     public void delete(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
@@ -208,6 +266,12 @@ public class RentalController {
         RentalStatus st = c.statusValue();
         if (st == RentalStatus.CLOSED) throw RentalService.conflict("This contract is closed.");
         if (st == RentalStatus.CANCELLED && !RentalDepositEntry.REFUNDED.equals(type)) throw RentalService.conflict("A cancelled contract can only refund the deposit it holds.");
+        if (in.invoiceId() != null && !RentalDepositEntry.ADJUSTED.equals(type)) throw bad("Only deposit that is kept (adjusted) can be set against an invoice");
+        if (RentalDepositEntry.REFUNDED.equals(type) && !me.admin()) {
+            List<String> open = billService.openItems(c);
+            if (!open.isEmpty()) throw RentalService.conflict("Before the deposit is given back, settle what is still open on this contract: " + String.join("; ", open)
+                    + ". Only an administrator can refund while these are open.");
+        }
         if (!RentalDepositEntry.RECEIVED.equals(type)) {
             BigDecimal held = service.depositHeld(c.getId());
             if (in.amount().compareTo(held) > 0) throw RentalService.conflict("Only Rs. " + held.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() + " of deposit is held on this contract.");
@@ -217,7 +281,8 @@ public class RentalController {
         e.setMode(GensetController.trim(in.mode(), 40)); e.setReference(GensetController.trim(in.reference(), 255)); e.setNote(GensetController.trim(in.note(), 600));
         e.setUserId(me.userId()); e.setUserName(me.name()); e.setAt(Instant.now());
         deposits.saveAndFlush(e);
-        audit.log(me, AppModule.RENTALS, "DEPOSIT", "RentalContract", c.getId(), c.getRefNo() + ": " + type.toLowerCase() + " Rs. " + in.amount().toPlainString());
+        String against = in.invoiceId() == null ? "" : " against " + quotations.findByIdAndOwnerId(payments.fromDeposit(me, c, e, in.invoiceId()).getQuotationId(), me.tenantId()).map(Quotation::getRefNo).orElse("invoice");
+        audit.log(me, AppModule.RENTALS, "DEPOSIT", "RentalContract", c.getId(), c.getRefNo() + ": " + type.toLowerCase() + " Rs. " + in.amount().toPlainString() + against);
         return detail(c, me);
     }
 
@@ -229,6 +294,7 @@ public class RentalController {
         if (c.statusValue() == RentalStatus.CLOSED) throw RentalService.conflict("This contract is closed.");
         if (RentalDepositEntry.RECEIVED.equals(e.getType()) && service.depositHeld(c.getId()).compareTo(e.getAmount()) < 0)
             throw RentalService.conflict("Money was adjusted or refunded against this receipt. Delete those entries first.");
+        payments.deleteForDeposit(e.getId());
         deposits.delete(e);
         deposits.flush();
         audit.log(me, AppModule.RENTALS, "DEPOSIT", "RentalContract", c.getId(), c.getRefNo() + ": deleted " + e.getType().toLowerCase() + " Rs. " + e.getAmount().toPlainString());
@@ -267,7 +333,9 @@ public class RentalController {
         Ref er = c.getEnquiryId() == null ? null : enquiries.findByIdAndTenantId(c.getEnquiryId(), me.tenantId()).map(x -> new Ref(x.getId(), x.getRefNo())).orElse(null);
         return new Detail(c, cu, g, c.statusValue().label, service.depositHeld(c.getId()), deposits.findByContractIdOrderByIdAsc(c.getId()),
                 handovers.view(c.getId(), RentalHandover.DISPATCH), handovers.view(c.getId(), RentalHandover.RETURN),
-                photos.findByContractIdOrderByIdAsc(c.getId()), qr, er, actions(c));
+                photos.findByContractIdOrderByIdAsc(c.getId()), qr, er, actions(c), readingService.views(c),
+                fuelEntries.findByContractIdOrderByEntryDateAscIdAsc(c.getId()),
+                me.can(AppModule.BILLING, Right.VIEW) ? billService.list(me, null, c.getId()) : List.of());
     }
 
     /** What can be done to the contract in its current status (the screen shows exactly these buttons). */

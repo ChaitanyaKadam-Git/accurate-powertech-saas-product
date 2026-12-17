@@ -22,6 +22,8 @@ export class AuthService {
   portal = signal<Portal>((localStorage.getItem('portal') as Portal) ?? 'EMPLOYEE');
   mustChange = signal(localStorage.getItem('mustChange') === '1');
   userName = signal(localStorage.getItem('userName') ?? '');
+  /** Id of the signed-in person, from /api/me: records they entered can be changed by them. */
+  userId = signal<number | null>(null);
   isAdmin = computed(() => this.portal() === 'ADMIN');
 
   get token() { return localStorage.getItem('jwt'); }
@@ -40,9 +42,12 @@ export class AuthService {
   }
   me() {
     return this.http.get<Me>('/api/me').pipe(tap(m => {
+      this.userId.set(m.id);
       this.store({ token: this.token!, companyName: m.companyName, name: m.name, portal: m.portal, mustChangePassword: m.mustChangePassword, permissions: m.permissions });
     }));
   }
+  /** Its author or an administrator may delete a record someone entered. */
+  mayChange(userId: number | null | undefined) { return this.isAdmin() || (userId != null && userId === this.userId()); }
   passwordChanged() { localStorage.setItem('mustChange', '0'); this.mustChange.set(false); }
 
   logout() {
