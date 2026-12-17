@@ -22,6 +22,7 @@ public class RentalHandoverService {
     static final int MAX_PHOTOS = 30;
 
     private final RentalService rentals;
+    private final RentalReadingService readingService;
     private final RentalContractRepo contracts;
     private final RentalHandoverRepo handovers;
     private final RentalHandoverPhotoRepo photos;
@@ -80,6 +81,7 @@ public class RentalHandoverService {
             h.setUserId(me.userId()); h.setUserName(me.name());
         }
         if (correction) checkMeterOrder(c, kind, in.hourMeter());
+        if (in.at() != null && (h.getAt() == null || !in.at().equals(h.getAt()))) readingService.checkHandoverAt(c, kind, in.at());
         h.setAt(in.at() == null ? (h.getAt() == null ? LocalDateTime.now().withNano(0) : h.getAt()) : in.at());
         h.setHourMeter(in.hourMeter()); h.setFuelPercent(in.fuelPercent());
         h.setChecklistJson(HandoverChecklist.write(lines));
@@ -154,6 +156,8 @@ public class RentalHandoverService {
         if (!dispatch && c.statusValue() != RentalStatus.ON_RENT) throw RentalService.conflict("Return can be completed only while the genset is on rent.");
         checkReadings(h.getHourMeter(), h.getFuelPercent(), true);
         checkMeterOrder(c, kind, h.getHourMeter());
+        if (h.getAt() == null) h.setAt(LocalDateTime.now().withNano(0));
+        readingService.checkHandoverAt(c, kind, h.getAt());
         if (photos.countByHandoverId(h.getId()) == 0) throw RentalService.conflict("Add at least one photo before completing the " + kind.toLowerCase() + ".");
         GensetUnit g = gensets.lock(c.getGensetId(), me.tenantId()).orElseThrow(() -> RentalService.conflict("The genset of this contract no longer exists."));
 
@@ -227,15 +231,9 @@ public class RentalHandoverService {
         if (fuel == null ? required : fuel < 0 || fuel > 100) throw bad("Fuel level must be between 0 and 100 percent");
     }
 
-    /** The return meter can never be below the dispatch meter, whichever of the two is being written. */
+    /** The meter only goes up: the return is never below the last reading, the dispatch never above the first one after it. */
     private void checkMeterOrder(RentalContract c, String kind, BigDecimal meter) {
-        String other = RentalHandover.DISPATCH.equals(kind) ? RentalHandover.RETURN : RentalHandover.DISPATCH;
-        RentalHandover o = handovers.findByContractIdAndKind(c.getId(), other).orElse(null);
-        if (o == null || !o.isCompleted() || o.getHourMeter() == null || meter == null) return;
-        if (RentalHandover.RETURN.equals(kind) && meter.compareTo(o.getHourMeter()) < 0)
-            throw bad("Hour meter at return (" + num(meter) + ") is below the hour meter at dispatch (" + num(o.getHourMeter()) + ")");
-        if (RentalHandover.DISPATCH.equals(kind) && meter.compareTo(o.getHourMeter()) > 0)
-            throw bad("Hour meter at dispatch (" + num(meter) + ") is above the hour meter at return (" + num(o.getHourMeter()) + ")");
+        readingService.checkHandoverMeter(c, kind, meter);
     }
 
     /** After a correction the genset's own meter follows, as long as it still shows the reading being corrected. */

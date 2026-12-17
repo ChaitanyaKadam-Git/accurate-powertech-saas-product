@@ -1244,6 +1244,85 @@ check("negative operator charge refused", opc(ADMIN, OP2, -1)[0] == 400)
 s, d = opc(ADMIN, OP2, 9000)
 check("administrator corrects the operator charge on a running contract", s == 200 and float(d["contract"]["operatorCharge"]) == 9000, (s, d))
 
+print("\n== Meter readings")
+ago = lambda days, h=0: (_dt.datetime.now().replace(microsecond=0) - _dt.timedelta(days=days, hours=h)).isoformat()
+def onrent(code, days_ago, meter, **kw):
+    """A contract whose genset went out days_ago days back: signed, no deposit, dispatch completed."""
+    day = iso(td - _dt.timedelta(days=days_ago))
+    s, r = rent(ADMIN, {**rbase, "gensetId": gid[code], "depositRequired": 0, "signedOn": day, "startDate": day, **kw})
+    if s != 200: print("   onrent create failed", s, r); return None
+    cid = r["contract"]["id"]
+    call("POST", f"/rentals/{cid}/confirm", ADMIN)
+    ho(ADMIN, cid, "dispatch", {**hbody, "at": ago(days_ago), "hourMeter": meter})
+    hphoto(ADMIN, cid, "dispatch")
+    s, d = hdone(ADMIN, cid, "dispatch")
+    if s != 200: print("   onrent dispatch failed", s, d); return None
+    return cid
+rd = lambda token, cid, photo=True, **p: call("POST", f"/rentals/{cid}/readings", token, params=p,
+                                               files={"file": ("m.png", png((40, 40, 40)), "image/png")} if photo else None)
+rdel = lambda token, cid, rid: call("DELETE", f"/rentals/{cid}/readings/{rid}", token)
+msg = lambda r, word: r[0] == 400 and word.lower() in (r[1] or {}).get("message", "").lower()
+readings = lambda cid: rget(cid)["readings"]
+s, cf = rent(ADMIN, {**rbase, "gensetId": gid["DG-P3"], "depositRequired": 0, "signedOn": iso(td)})
+CF = cf["contract"]["id"]
+call("POST", f"/rentals/{CF}/confirm", ADMIN)
+check("reading before dispatch refused (409)", rd(ADMIN, CF, takenAt=ago(0), hourMeter=10)[0] == 409)
+check("dispatch dated in the future refused", msg(ho(ADMIN, CF, "dispatch", {**hbody, "at": ago(-3)}), "future"))
+call("POST", f"/rentals/{CF}/cancel", ADMIN)
+RD = onrent("DG-P2", 45, 1600)
+check("reading without a photo refused naming the photo", msg(rd(ADMIN, RD, photo=False, takenAt=ago(30), hourMeter=1700), "photo"))
+check("reading photo must be a picture", call("POST", f"/rentals/{RD}/readings", ADMIN, params={"takenAt": ago(30), "hourMeter": 1700},
+      files={"file": ("n.txt", b"not a picture", "text/plain")})[0] == 400)
+check("reading below the dispatch meter refused naming the field", msg(rd(ADMIN, RD, takenAt=ago(30), hourMeter=1500), "Hour meter"))
+check("reading with two decimals refused", msg(rd(ADMIN, RD, takenAt=ago(30), hourMeter=1700.25), "Hour meter"))
+check("reading without a meter value refused", msg(rd(ADMIN, RD, takenAt=ago(30)), "Hour meter"))
+check("reading dated in the future refused", msg(rd(ADMIN, RD, takenAt=ago(-2), hourMeter=1700), "future"))
+check("reading dated before dispatch refused", msg(rd(ADMIN, RD, takenAt=ago(50), hourMeter=1700), "dispatch"))
+check("fuel level above 100 refused", msg(rd(ADMIN, RD, takenAt=ago(30), hourMeter=1700, fuelPercent=120), "Fuel"))
+check("RENTALS:VIEW alone cannot add a reading (403)", rd(AMIT, RD, takenAt=ago(30), hourMeter=1700)[0] == 403)
+check("another company cannot add a reading to our contract (404)", rd(OTHER_T, RD, takenAt=ago(30), hourMeter=1700)[0] == 404)
+s, rs = rd(PRIYA, RD, takenAt=ago(30), hourMeter=1700.5, fuelPercent=60, note="Monthly visit")
+check("reading saved with hours since dispatch; genset meter follows", s == 200 and len(readings(RD)) == 1 and float(readings(RD)[0]["hoursSincePrevious"]) == 100.5
+      and readings(RD)[0]["userName"] == "Priya Kulkarni" and readings(RD)[0]["fuelPercent"] == 60 and float(gget("DG-P2")["hourMeter"]) == 1700.5
+      and call("GET", "/files", ADMIN, params={"key": readings(RD)[0]["imageKey"]}, raw=True)[0] == 200, (s, rs))
+check("reading dated before the previous reading refused", msg(rd(ADMIN, RD, takenAt=ago(35), hourMeter=1800), "previous"))
+check("reading below the previous reading refused", msg(rd(ADMIN, RD, takenAt=ago(20), hourMeter=1650), "Hour meter"))
+s, _ = rd(SNEHA, RD, takenAt=ago(20), hourMeter=1790)
+R2ID = readings(RD)[-1]["id"]
+check("second reading counts hours from the first", s == 200 and float(readings(RD)[-1]["hoursSincePrevious"]) == 89.5)
+chg = {"takenAt": ago(10), "hourMeter": 5, "meterChange": "true", "oldMeterFinal": 1800, "meterChangeReason": "Old meter failed, replaced by service"}
+check("meter replacement is for administrators (403)", rd(PRIYA, RD, **chg)[0] == 403)
+check("meter replacement needs a reason", msg(rd(ADMIN, RD, **{**chg, "meterChangeReason": " "}), "reason"))
+check("meter replacement needs the old meter's last reading", msg(rd(ADMIN, RD, **{k: v for k, v in chg.items() if k != "oldMeterFinal"}), "old meter"))
+check("old meter's last reading cannot be below the previous reading", msg(rd(ADMIN, RD, **{**chg, "oldMeterFinal": 1700}), "old meter"))
+s, _ = rd(ADMIN, RD, **chg)
+CHID = readings(RD)[-1]["id"]
+check("meter replacement saved: hours up to the old meter's last reading, genset shows the new meter", s == 200
+      and float(readings(RD)[-1]["hoursSincePrevious"]) == 10 and readings(RD)[-1]["meterChange"] is True and float(gget("DG-P2")["hourMeter"]) == 5, (s, readings(RD)[-1]))
+s, _ = rd(PRIYA, RD, takenAt=ago(5), hourMeter=45)
+check("next reading is counted from the new meter's start", s == 200 and float(readings(RD)[-1]["hoursSincePrevious"]) == 40)
+check("reading below the new meter's last reading refused", msg(rd(ADMIN, RD, takenAt=ago(4), hourMeter=3), "Hour meter"))
+s, _ = rd(PRIYA, RD, takenAt=ago(2), hourMeter=15400)
+SLIP = readings(RD)[-1]["id"]
+check("a slipped digit is accepted (it is not lower) and blocks the right value", s == 200 and msg(rd(PRIYA, RD, takenAt=ago(1), hourMeter=54), "Hour meter"))
+check("another person cannot delete the reading (403)", rdel(SNEHA, RD, SLIP)[0] == 403)
+check("another company cannot delete the reading (404)", rdel(OTHER_T, RD, SLIP)[0] == 404)
+check("a meter replacement that is not the last reading cannot be deleted (409)", rdel(ADMIN, RD, CHID)[0] == 409)
+check("author deletes the wrong reading; genset meter falls back", rdel(PRIYA, RD, SLIP)[0] in (200, 204) and float(gget("DG-P2")["hourMeter"]) == 45
+      and len(readings(RD)) == 4 and call("GET", f"/rentals/{RD}/readings/{SLIP}", ADMIN)[0] in (404, 405))
+check("the right value is then accepted", rd(PRIYA, RD, takenAt=ago(1), hourMeter=54)[0] == 200)
+check("administrator can delete another person's reading", rdel(ADMIN, RD, R2ID)[0] in (200, 204) and len(readings(RD)) == 4
+      and float(readings(RD)[1]["hoursSincePrevious"]) == 99.5)
+rb = {**hbody, "at": ago(0), "hourMeter": 50, "fuelPercent": 40}
+check("return dated before dispatch refused", msg(ho(ADMIN, RD, "return", {**rb, "at": ago(60)}), "dispatch"))
+check("return dated before the last reading refused", msg(ho(ADMIN, RD, "return", {**rb, "at": ago(3)}), "reading"))
+ho(ADMIN, RD, "return", rb); hphoto(ADMIN, RD, "return")
+check("return below the last reading of the new meter refused", msg(hdone(ADMIN, RD, "return"), "Hour meter"))
+ho(ADMIN, RD, "return", {**rb, "hourMeter": 60})
+check("return above it accepted although below the dispatch meter", hdone(ADMIN, RD, "return")[0] == 200 and rget(RD)["contract"]["status"] == "RETURNED")
+check("no reading after the genset is back (409)", rd(ADMIN, RD, takenAt=ago(0), hourMeter=70)[0] == 409)
+check("no reading is deleted after the genset is back (409)", rdel(ADMIN, RD, readings(RD)[-1]["id"])[0] == 409)
+
 ok = sum(1 for r in results if r[0]); bad = [r for r in results if not r[0]]
 print(f"\n{ok}/{len(results)} checks passed")
 for r in bad: print("FAILED:", r[1], r[2])

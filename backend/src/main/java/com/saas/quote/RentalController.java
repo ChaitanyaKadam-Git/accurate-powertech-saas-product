@@ -35,6 +35,7 @@ public class RentalController {
     private final AuditService audit;
     private final NumberingLock numbering;
     private final RentalHandoverService handovers;
+    private final RentalReadingService readingService;
 
     record Save(Long customerId, Long enquiryId, Long quotationId, Long gensetId, String siteAddress, String siteContact, String sitePhone,
                 LocalDate startDate, LocalDate expectedEndDate, String rentBasis, BigDecimal rentAmount, BigDecimal hoursIncluded,
@@ -54,7 +55,7 @@ public class RentalController {
     record Ref(Long id, String refNo) {}
     record Detail(RentalContract contract, Customer customer, GensetUnit genset, String statusLabel, BigDecimal depositHeld,
                   List<RentalDepositEntry> deposits, RentalHandoverService.View dispatch, RentalHandoverService.View returned, List<RentalContractPhoto> photos, Ref quotationRef,
-                  Ref enquiryRef, List<String> actions) {}
+                  Ref enquiryRef, List<String> actions, List<RentalReadingService.ReadingView> readings) {}
 
     // ------------------------------------------------------------------ read
     @GetMapping @Requires(module = AppModule.RENTALS, right = Right.VIEW)
@@ -317,7 +318,7 @@ public class RentalController {
         Ref er = c.getEnquiryId() == null ? null : enquiries.findByIdAndTenantId(c.getEnquiryId(), me.tenantId()).map(x -> new Ref(x.getId(), x.getRefNo())).orElse(null);
         return new Detail(c, cu, g, c.statusValue().label, service.depositHeld(c.getId()), deposits.findByContractIdOrderByIdAsc(c.getId()),
                 handovers.view(c.getId(), RentalHandover.DISPATCH), handovers.view(c.getId(), RentalHandover.RETURN),
-                photos.findByContractIdOrderByIdAsc(c.getId()), qr, er, actions(c));
+                photos.findByContractIdOrderByIdAsc(c.getId()), qr, er, actions(c), readingService.views(c));
     }
 
     /** What can be done to the contract in its current status (the screen shows exactly these buttons). */
