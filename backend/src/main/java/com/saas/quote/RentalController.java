@@ -44,7 +44,9 @@ public class RentalController {
     record Opening(Long customerId, Long enquiryId, Long gensetId, String siteAddress, String siteContact, String sitePhone, LocalDate startDate,
                    LocalDate expectedEndDate, String rentBasis, BigDecimal rentAmount, BigDecimal hoursIncluded, BigDecimal extraHourRate,
                    String fuelBy, BigDecimal depositRequired, BigDecimal transportCharge, BigDecimal operatorCharge, LocalDate signedOn,
-                   String notes, BigDecimal openingHourMeter) {}
+                   String notes, BigDecimal openingHourMeter, LocalDate billedUpTo, BigDecimal billedUpToMeter) {}
+    record BillingStart(LocalDate billedUpTo, BigDecimal billedUpToMeter) {}
+    record OperatorCharge(BigDecimal operatorCharge) {}
     record DepositSave(String type, BigDecimal amount, LocalDate date, String mode, String reference, String note) {}
     record Row(Long id, String refNo, String status, String statusLabel, Long customerId, String customerName, Long gensetId, String gensetCode,
                BigDecimal kva, LocalDate startDate, LocalDate expectedEndDate, String rentBasis, BigDecimal rentAmount, BigDecimal depositRequired,
@@ -136,10 +138,18 @@ public class RentalController {
         if (in.startDate() == null) throw bad("Start date is required");
         if (in.startDate().isAfter(LocalDate.now())) throw bad("Start date cannot be in the future for a rental that is already running");
         if (in.openingHourMeter() == null) throw bad("Hour meter when the genset went out is required");
+        // rent and usage up to this day were billed by hand: billing here starts the day after, from this meter
+        LocalDate upTo = in.billedUpTo() != null ? in.billedUpTo() : LocalDate.now().withDayOfMonth(1).minusDays(1);
+        if (upTo.isBefore(in.startDate())) upTo = in.startDate();
+        checkBillingStart(upTo, in.billedUpToMeter(), in.startDate(), in.openingHourMeter());
         Detail d = create(me, new Save(in.customerId(), in.enquiryId(), null, in.gensetId(), in.siteAddress(), in.siteContact(), in.sitePhone(),
                 in.startDate(), in.expectedEndDate(), in.rentBasis(), in.rentAmount(), in.hoursIncluded(), in.extraHourRate(), in.fuelBy(),
                 in.depositRequired(), in.transportCharge(), in.operatorCharge(), in.signedOn(), in.notes()));
         handovers.opening(me, d.contract(), in.openingHourMeter());
+        RentalContract oc = service.lock(d.contract().getId(), me);
+        oc.setBilledUpTo(upTo);
+        oc.setBilledUpToMeter(in.billedUpToMeter());
+        repo.save(oc);
         return detail(service.find(d.contract().getId(), me), me);
     }
 
@@ -164,6 +174,46 @@ public class RentalController {
         if (c.getSignedOn() != null && c.getSignedOn().isAfter(LocalDate.now().plusDays(1))) throw bad("Signed on date cannot be in the future");
         c.setUpdatedAt(Instant.now());
         audit.log(me, AppModule.RENTALS, "EDIT", "RentalContract", c.getId(), c.getRefNo());
+        return detail(repo.save(c), me);
+    }
+
+    /** Where billing starts for a contract that was already running, or already billed by hand, before bills were made here. */
+    @PutMapping("/{id}/billing-start") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
+    public Detail billingStart(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody BillingStart in) {
+        if (!me.admin()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only an administrator can set where billing starts");
+        RentalContract c = service.lock(id, me);
+        RentalHandoverService.View out = handovers.view(c.getId(), RentalHandover.DISPATCH);
+        if (out == null || !out.completed()) throw RentalService.conflict("Billing start can be set only after the genset has been dispatched.");
+        if (service.hasFinalBill(c.getId())) throw RentalService.conflict("A bill of this contract is already finalised. Billing start can no longer change.");
+        if (in.billedUpTo() == null) throw bad("Billed up to date is required");
+        checkBillingStart(in.billedUpTo(), in.billedUpToMeter(), out.at() == null ? c.getStartDate() : out.at().toLocalDate(), out.hourMeter());
+        c.setBilledUpTo(in.billedUpTo());
+        c.setBilledUpToMeter(in.billedUpToMeter());
+        c.setUpdatedAt(Instant.now());
+        audit.log(me, AppModule.RENTALS, "BILLING_START", "RentalContract", c.getId(), c.getRefNo() + ": billed outside up to " + in.billedUpTo()
+                + ", hour meter " + in.billedUpToMeter().toPlainString());
+        return detail(repo.save(c), me);
+    }
+
+    private static void checkBillingStart(LocalDate upTo, BigDecimal meter, LocalDate dispatched, BigDecimal dispatchMeter) {
+        if (upTo.isAfter(LocalDate.now())) throw bad("Billed up to date cannot be in the future");
+        if (dispatched != null && upTo.isBefore(dispatched)) throw bad("Billed up to date cannot be before the genset went out");
+        if (meter == null) throw bad("Hour meter on the billed up to date is required");
+        if (!GensetImportService.validMeter(meter)) throw bad("Hour meter on the billed up to date must be zero or more, with at most one decimal");
+        if (dispatchMeter != null && meter.compareTo(dispatchMeter) < 0) throw bad("Hour meter on the billed up to date cannot be below the hour meter when the genset went out");
+    }
+
+    /** Phase 1 stored the operator charge without saying per month or per day; it can be put right until the first bill is final. */
+    @PutMapping("/{id}/operator-charge") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
+    public Detail operatorCharge(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody OperatorCharge in) {
+        if (!me.admin()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only an administrator can correct the operator charge after dispatch");
+        RentalContract c = service.lock(id, me);
+        if (service.hasFinalBill(c.getId())) throw RentalService.conflict("A bill of this contract is already finalised. The operator charge can no longer change.");
+        if (in.operatorCharge() != null && (in.operatorCharge().signum() < 0 || in.operatorCharge().scale() > 2)) throw bad("Operator charge must be zero or more, with at most two decimals");
+        BigDecimal old = c.getOperatorCharge();
+        c.setOperatorCharge(in.operatorCharge());
+        c.setUpdatedAt(Instant.now());
+        audit.log(me, AppModule.RENTALS, "EDIT", "RentalContract", c.getId(), c.getRefNo() + ": operator charge " + old + " -> " + in.operatorCharge());
         return detail(repo.save(c), me);
     }
 

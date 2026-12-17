@@ -22,6 +22,7 @@ public class Quotation {
     private String pdfTitle;                // overrides the built-in PDF title when set
     private boolean showCover = true;
     private boolean showLetter = true;
+    private Long rentalBillId;              // tax invoice made from a rent bill: changed only through that bill
     private Long sourceId;                  // proforma / invoice: the document it was created from
     private String poNo;                    // customer's purchase order reference, printed on invoices
     private java.time.LocalDate dueDate;    // invoices: payment due date

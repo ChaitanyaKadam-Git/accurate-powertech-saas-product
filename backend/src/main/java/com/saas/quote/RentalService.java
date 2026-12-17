@@ -34,6 +34,12 @@ public class RentalService {
         return c;
     }
 
+    /** True once a bill of the contract is finalised: from then on its billing basis is frozen. */
+    public boolean hasFinalBill(Long contractId) {
+        Long n = em.createQuery("select count(b) from RentalBill b where b.contractId = :c and b.status = 'FINAL'", Long.class).setParameter("c", contractId).getSingleResult();
+        return n != null && n > 0;
+    }
+
     public RentalContract find(Long id, AuthUser me) {
         return contracts.findByIdAndTenantId(id, me.tenantId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Rental contract not found"));
     }

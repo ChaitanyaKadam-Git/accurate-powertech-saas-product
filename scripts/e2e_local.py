@@ -157,7 +157,7 @@ s, spare = call("POST", "/admin/roles", ADMIN, {"name": "Spare", "quotationScope
 print("\n== Rights grid follows the menu")
 s, mods = call("GET", "/admin/modules", ADMIN)
 check("modules in menu order with menu names", s == 200 and [m["label"] for m in mods] == ["Users & Grant access", "Roles & rights", "Activity log", "Enquiries", "Statements",
-      "Statement PDF", "Revision history", "Rental contracts", "Products", "Parts", "Customers", "Templates", "Genset fleet", "Company details", "Email", "WhatsApp"], [m["label"] for m in mods] if s == 200 else s)
+      "Statement PDF", "Revision history", "Rental contracts", "Rent billing & payments", "Products", "Parts", "Customers", "Templates", "Genset fleet", "Company details", "Email", "WhatsApp"], [m["label"] for m in mods] if s == 200 else s)
 check("menu groups", [m["group"] for m in mods][:4] == ["Administration"] * 3 + ["Workspace"] and {m["group"] for m in mods} == {"Administration", "Workspace", "Masters", "Settings", "Communication"})
 check("screens not built yet are marked", {m["key"] for m in mods if not m["ready"]} == {"REVISIONS", "EMAIL", "WHATSAPP"})
 mgr_rights = set(next(r for r in call("GET", "/admin/roles", ADMIN)[1] if r["name"] == "Manager")["rights"])
@@ -1104,7 +1104,7 @@ ho(ADMIN, dc, "dispatch", hbody)
 check("cancelling a contract with a draft dispatch releases the genset", call("POST", f"/rentals/{dc}/cancel", ADMIN)[0] == 200 and gstat("DG-010") == "AVAILABLE"
       and call("DELETE", f"/rentals/{dc}", ADMIN)[0] == 200)
 # rentals already running at go-live
-obody = {**rbase, "gensetId": gid["DG-012"], "startDate": iso(td - _dt.timedelta(days=60)), "openingHourMeter": 5200, "depositRequired": 30000}
+obody = {**rbase, "gensetId": gid["DG-012"], "startDate": iso(td - _dt.timedelta(days=60)), "openingHourMeter": 5200, "billedUpToMeter": 5600, "depositRequired": 30000}
 check("opening entry is for administrators (403)", call("POST", "/rentals/opening", PRIYA, obody)[0] == 403)
 check("opening entry needs the opening meter", call("POST", "/rentals/opening", ADMIN, {**obody, "openingHourMeter": None})[0] == 400)
 check("opening entry cannot start in the future", call("POST", "/rentals/opening", ADMIN, {**obody, "startDate": iso(td + _dt.timedelta(days=3))})[0] == 400)
@@ -1205,6 +1205,44 @@ got = []
 ts = [threading.Thread(target=lambda: got.append(dep(ADMIN, CX, {"type": "REFUNDED", "amount": 50000})[0])) for _ in range(2)]
 [t.start() for t in ts]; [t.join() for t in ts]
 check("two refunds of the whole deposit at the same moment: one goes through, one is refused", sorted(got) == [200, 409] and held(CX) == 0, (got, held(CX)))
+
+# ================================================================ rental phase 2: meter to invoice
+print("\n== Billing settings and rights")
+check("Manager has no billing rights", not any(k.startswith("BILLING:") for k in set(call("GET", "/me", PRIYA)[1]["permissions"])))
+s, comp2 = call("GET", "/company", ADMIN)
+check("company billing settings have their defaults", s == 200 and float(comp2["rentGstPercent"]) == 18 and comp2["rentSacCode"] == "997319"
+      and comp2["invoiceCreditDays"] == 7 and comp2["duesFromDate"] == iso(td), (s, {k: comp2.get(k) for k in ("rentGstPercent", "rentSacCode", "invoiceCreditDays", "duesFromDate")}))
+cput = lambda **kw: call("PUT", "/company", ADMIN, {**comp2, **kw})
+check("rent GST above 28 refused", cput(rentGstPercent=150)[0] == 400)
+check("negative credit days refused", cput(invoiceCreditDays=-1)[0] == 400)
+check("SAC code with letters refused", cput(rentSacCode="99AB")[0] == 400)
+s, c3 = cput(rentGstPercent=12, rentSacCode="9973", invoiceCreditDays=15, duesFromDate=iso(td - _dt.timedelta(days=400)))
+check("billing settings saved", s == 200 and float(c3["rentGstPercent"]) == 12 and c3["rentSacCode"] == "9973" and c3["invoiceCreditDays"] == 15
+      and c3["duesFromDate"] == iso(td - _dt.timedelta(days=400)), (s, c3))
+s, c4 = call("PUT", "/company", ADMIN, {"companyName": comp2["companyName"], "address": comp2["address"], "logoKey": comp2["logoKey"]})
+check("a company save without billing fields keeps them", s == 200 and float(c4["rentGstPercent"]) == 12 and c4["invoiceCreditDays"] == 15, (s, c4))
+cput(rentGstPercent=18, rentSacCode="997319", invoiceCreditDays=7, duesFromDate=iso(td - _dt.timedelta(days=400)))
+gid.update({g["code"]: g["id"] for g in [mkg("DG-P1"), mkg("DG-P2"), mkg("DG-P3"), mkg("DG-P4"), mkg("DG-P5"), mkg("DG-P6")]})
+ob2 = {**obody, "gensetId": gid["DG-P1"], "startDate": iso(td - _dt.timedelta(days=200)), "openingHourMeter": 900}
+check("opening entry needs the meter on the billed-up-to date", (lambda r: r[0] == 400 and "meter" in r[1].get("message", "").lower())(
+      call("POST", "/rentals/opening", ADMIN, {**ob2, "billedUpToMeter": None})))
+check("billed-up-to meter below the opening meter refused", call("POST", "/rentals/opening", ADMIN, {**ob2, "billedUpToMeter": 800})[0] == 400)
+check("billed-up-to date in the future refused", call("POST", "/rentals/opening", ADMIN, {**ob2, "billedUpToMeter": 1500, "billedUpTo": iso(td + _dt.timedelta(days=2))})[0] == 400)
+bu = iso(td.replace(day=1) - _dt.timedelta(days=1))
+s, op2 = call("POST", "/rentals/opening", ADMIN, {**ob2, "billedUpToMeter": 1500})
+OP2 = op2["contract"]["id"] if s == 200 else None
+check("opening entry stores billing start (default: end of last month)", s == 200 and op2["contract"]["billedUpTo"] == bu and float(op2["contract"]["billedUpToMeter"]) == 1500, (s, op2))
+bs = lambda token, cid, body: call("PUT", f"/rentals/{cid}/billing-start", token, body)
+check("billing start is for administrators (403)", bs(PRIYA, OP2, {"billedUpTo": bu, "billedUpToMeter": 1500})[0] == 403)
+check("another company cannot set our billing start (404)", bs(OTHER_T, OP2, {"billedUpTo": bu, "billedUpToMeter": 1500})[0] == 404)
+check("billing start needs both values", bs(ADMIN, OP2, {"billedUpTo": bu})[0] == 400)
+s, d = bs(ADMIN, OP2, {"billedUpTo": bu, "billedUpToMeter": 1510.5})
+check("administrator sets billing start", s == 200 and float(d["contract"]["billedUpToMeter"]) == 1510.5, (s, d))
+opc = lambda token, cid, v: call("PUT", f"/rentals/{cid}/operator-charge", token, {"operatorCharge": v})
+check("operator charge correction is for administrators (403)", opc(PRIYA, OP2, 9000)[0] == 403)
+check("negative operator charge refused", opc(ADMIN, OP2, -1)[0] == 400)
+s, d = opc(ADMIN, OP2, 9000)
+check("administrator corrects the operator charge on a running contract", s == 200 and float(d["contract"]["operatorCharge"]) == 9000, (s, d))
 
 ok = sum(1 for r in results if r[0]); bad = [r for r in results if not r[0]]
 print(f"\n{ok}/{len(results)} checks passed")

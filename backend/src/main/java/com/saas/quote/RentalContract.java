@@ -32,6 +32,8 @@ public class RentalContract {
     private BigDecimal transportCharge, operatorCharge;
     private LocalDate signedOn;                                             // the day the customer signed the agreement
     @Column(nullable = false, length = 20) private String status = RentalStatus.DRAFT.name();
+    private LocalDate billedUpTo;                                           // rent and usage up to this day were billed outside the software
+    private BigDecimal billedUpToMeter;                                     // hour meter on that day
     private boolean openingEntry;                                           // entered as "already on rent" at go-live
     @Column(length = 600) private String overrideReason;                    // dispatch allowed without signature / deposit
     private String overrideBy;

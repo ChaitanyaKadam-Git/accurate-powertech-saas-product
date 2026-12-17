@@ -18,6 +18,7 @@ public enum AppModule {
     PDF("Statement PDF", "Workspace", false, true, Right.VIEW, Right.DOWNLOAD),
     REVISIONS("Revision history", "Workspace", false, false, Right.VIEW, Right.DOWNLOAD),
     RENTALS("Rental contracts", "Workspace", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE),
+    BILLING("Rent billing & payments", "Workspace", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE),
     // Masters
     PRODUCTS("Products", "Masters", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE),
     PARTS("Parts", "Masters", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE),
@@ -48,8 +49,8 @@ public enum AppModule {
         try { return valueOf(p[0]).rights.contains(Right.valueOf(p[1])); } catch (IllegalArgumentException e) { return false; }
     }
 
-    /** Rental modules are granted deliberately by an administrator: no built-in role starts with them. */
-    public boolean grantedByDefault() { return !adminOnly && this != FLEET && this != RENTALS; }
+    /** Rental and billing modules are granted deliberately by an administrator: no built-in role starts with them. */
+    public boolean grantedByDefault() { return !adminOnly && this != FLEET && this != RENTALS && this != BILLING; }
 
     public static boolean isAdminOnly(String key) { return valueOf(key.split(":")[0]).adminOnly; }
 }

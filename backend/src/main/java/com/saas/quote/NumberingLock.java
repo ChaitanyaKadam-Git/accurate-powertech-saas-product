@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
  */
 @Component @RequiredArgsConstructor
 public class NumberingLock {
-    public static final int STATEMENTS = 1, ENQUIRIES = 2, RENTALS = 3;
+    public static final int STATEMENTS = 1, ENQUIRIES = 2, RENTALS = 3, BILLS = 4;
     private final JdbcTemplate jdbc;
 
     /** Must be called inside a transaction. Taking it twice in one transaction is harmless. */
