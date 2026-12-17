@@ -53,7 +53,7 @@ function nowLocal() { const d = new Date(); d.setMinutes(d.getMinutes() - d.getT
                 <td>@if (r.imageKey) { @if (thumbs[r.id]; as src) { <button type="button" class="link" (click)="view = r" aria-label="Open the photo of the meter"><img [src]="src" alt="Hour meter" class="mini" /></button> } @else { <span class="muted small">...</span> } } @else { - }</td>
                 <td>{{ r.note || (r.meterChange ? 'Old meter ended at ' + r.oldMeterFinal + '. ' + (r.meterChangeReason || '') : '-') }}</td>
                 <td>{{ r.userName || '-' }}</td>
-                <td class="actions">@if (r.locked) { <span class="badge" title="A finalised bill was worked out from this reading">Billed</span> } @else if (canAdd) { <button class="link danger" (click)="remove(r)">Delete</button> }</td>
+                <td class="actions">@if (r.locked) { <span class="badge" title="A finalised bill was worked out from this reading">Billed</span> } @else if (canDelete && auth.mayChange(r.userId)) { <button class="link danger" (click)="remove(r)">Delete</button> }</td>
               </tr>
             }
           </tbody>
@@ -77,6 +77,8 @@ export class ReadingsCardComponent implements OnChanges, OnDestroy {
   @Input() readings: Reading[] = [];
   /** RENTALS:EDIT and the genset is on rent. */
   @Input() canAdd = false;
+  /** On rent: anyone who adds readings (their own); after the return: administrators only. */
+  @Input() canDelete = false;
   @Output() changed = new EventEmitter<void>();
   f: ReadingIn | null = null;
   file: File | null = null;

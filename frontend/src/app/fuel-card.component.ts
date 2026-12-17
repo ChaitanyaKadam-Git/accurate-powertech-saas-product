@@ -1,6 +1,7 @@
 import { Component, EventEmitter, Input, Output, inject } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { AuthService } from './auth';
 import { Api, FuelEntry } from './api';
 import { IconComponent } from './icon.component';
 
@@ -40,7 +41,7 @@ function today() { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTime
                 <td class="r nowrap"><b>&#8377;{{ e.amount | number: '1.2-2' }}</b></td>
                 <td>{{ e.note || '-' }}@if (e.imageKey) { <button class="link" (click)="show(e)">Photo</button> }</td>
                 <td>{{ e.userName || '-' }}</td>
-                <td class="actions">@if (e.locked) { <span class="badge" title="Charged on a finalised bill">Billed</span> } @else if (canAdd) { <button class="link danger" (click)="remove(e)">Delete</button> }</td>
+                <td class="actions">@if (e.locked) { <span class="badge" title="Charged on a finalised bill">Billed</span> } @else if (canAdd && auth.mayChange(e.userId)) { <button class="link danger" (click)="remove(e)">Delete</button> }</td>
               </tr>
             }
           </tbody>
@@ -58,6 +59,7 @@ function today() { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTime
 })
 export class FuelCardComponent {
   private api = inject(Api);
+  auth = inject(AuthService);
   @Input() contractId!: number;
   @Input() entries: FuelEntry[] = [];
   @Input() canAdd = false;

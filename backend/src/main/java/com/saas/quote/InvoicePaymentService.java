@@ -63,8 +63,8 @@ public class InvoicePaymentService {
         BigDecimal balance = total.subtract(settled);
         String status = balance.signum() < 0 ? "CREDIT" : balance.signum() == 0 ? "PAID" : settled.signum() > 0 ? "PART" : "UNPAID";
         LocalDate today = LocalDate.now(clock);
-        int overdue = balance.signum() > 0 && invoice.getDueDate() != null && invoice.getDueDate().isBefore(today)
-                ? (int) ChronoUnit.DAYS.between(invoice.getDueDate(), today) : 0;
+        LocalDate due = invoice.getDueDate() != null ? invoice.getDueDate() : invoice.getQuoteDate();     // no due date: due on the invoice date
+        int overdue = balance.signum() > 0 && due != null && due.isBefore(today) ? (int) ChronoUnit.DAYS.between(due, today) : 0;
         return new Money(total, settled, balance, status, overdue);
     }
 

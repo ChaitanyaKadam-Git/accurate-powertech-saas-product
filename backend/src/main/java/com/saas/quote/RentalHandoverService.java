@@ -30,6 +30,7 @@ public class RentalHandoverService {
     private final GensetRepo gensets;
     private final StorageService storage;
     private final AuditService audit;
+    private final java.time.Clock clock;
 
     public record Save(LocalDateTime at, BigDecimal hourMeter, Integer fuelPercent, List<HandoverChecklist.Line> checklist, String receivedBy,
                        String receivedPhone, String vehicleNo, String challanNo, String notes) {}
@@ -84,8 +85,9 @@ public class RentalHandoverService {
             h.setUserId(me.userId()); h.setUserName(me.name());
         }
         if (correction) checkMeterOrder(c, kind, in.hourMeter());
+        if (!dispatch && in.at() != null && (h.getAt() == null || !in.at().equals(h.getAt()))) bills.guardReturnDate(c, in.at().toLocalDate());
         if (in.at() != null && (h.getAt() == null || !in.at().equals(h.getAt()))) readingService.checkHandoverAt(c, kind, in.at());
-        h.setAt(in.at() == null ? (h.getAt() == null ? LocalDateTime.now().withNano(0) : h.getAt()) : in.at());
+        h.setAt(in.at() == null ? (h.getAt() == null ? LocalDateTime.now(clock).withNano(0) : h.getAt()) : in.at());
         h.setHourMeter(in.hourMeter()); h.setFuelPercent(in.fuelPercent());
         h.setChecklistJson(HandoverChecklist.write(lines));
         h.setReceivedBy(GensetController.trim(in.receivedBy(), 255)); h.setReceivedPhone(GensetController.trim(in.receivedPhone(), 40));
@@ -160,8 +162,9 @@ public class RentalHandoverService {
         if (!dispatch && c.statusValue() != RentalStatus.ON_RENT) throw RentalService.conflict("Return can be completed only while the genset is on rent.");
         checkReadings(h.getHourMeter(), h.getFuelPercent(), true);
         checkMeterOrder(c, kind, h.getHourMeter());
-        if (h.getAt() == null) h.setAt(LocalDateTime.now().withNano(0));
+        if (h.getAt() == null) h.setAt(LocalDateTime.now(clock).withNano(0));
         readingService.checkHandoverAt(c, kind, h.getAt());
+        if (!dispatch) bills.guardReturnDate(c, h.getAt().toLocalDate());
         if (photos.countByHandoverId(h.getId()) == 0) throw RentalService.conflict("Add at least one photo before completing the " + kind.toLowerCase() + ".");
         GensetUnit g = gensets.lock(c.getGensetId(), me.tenantId()).orElseThrow(() -> RentalService.conflict("The genset of this contract no longer exists."));
 
@@ -189,7 +192,7 @@ public class RentalHandoverService {
         g.setUpdatedAt(Instant.now());
         gensets.save(g);
         h.setCompleted(true); h.setCompletedAt(Instant.now()); h.setUserId(me.userId()); h.setUserName(me.name());
-        if (h.getAt() == null) h.setAt(LocalDateTime.now().withNano(0));
+        if (h.getAt() == null) h.setAt(LocalDateTime.now(clock).withNano(0));
         c.setUpdatedAt(Instant.now());
         handovers.save(h);
         contracts.saveAndFlush(c);

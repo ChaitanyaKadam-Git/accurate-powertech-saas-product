@@ -42,9 +42,10 @@ public class QuotationController {
         for (Customer c : customers.findByTenantIdOrderByNameAsc(me.tenantId())) codes.put(c.getId(), c.getCode());
         Map<Long, String> names = new HashMap<>();
         for (AppUser u : users.findByTenantIdOrderByIdDesc(me.tenantId())) names.put(u.getId(), u.displayName());
+        LocalDate from = duesFrom(me.tenantId());
         List<Quotation> rows = me.seesAllQuotations() ? repo.findByOwnerIdOrderByIdDesc(me.tenantId())
                 : repo.findByOwnerIdAndCreatedByOrderByIdDesc(me.tenantId(), me.userId());
-        Map<Long, InvoicePaymentService.Money> money = payments.moneyOf(me.tenantId(), rows.stream().filter(q -> DocType.of(q.getDocType()) == DocType.INVOICE).toList());
+        Map<Long, InvoicePaymentService.Money> money = payments.moneyOf(me.tenantId(), rows.stream().filter(q -> DocType.of(q.getDocType()) == DocType.INVOICE && tracked(q, from)).toList());
         return rows.stream()
                 .map(q -> new Summary(q.getId(), q.getDocType(), q.getSourceId(), q.getBusinessLine(), q.getEnquiryId(), q.getCustomerId(), codes.get(q.getCustomerId()), q.getRefNo(), q.getClientName(), q.getProjectLocation(), q.getQuoteDate(), q.getTotal(),
                         q.getCreatedBy() == null ? "" : names.getOrDefault(q.getCreatedBy(), ""), q.isRental(), q.getRentalBillId(),
@@ -72,12 +73,16 @@ public class QuotationController {
 
     /** A tax invoice is read together with what has been settled on it. */
     private Quotation withMoney(Quotation q) {
-        if (q.getId() != null && DocType.of(q.getDocType()) == DocType.INVOICE) {
+        if (q.getId() != null && DocType.of(q.getDocType()) == DocType.INVOICE && tracked(q, duesFrom(q.getOwnerId()))) {
             InvoicePaymentService.Money m = payments.money(q);
             q.setSettled(m.settled()); q.setBalance(m.balance()); q.setPayStatus(m.status());
         }
         return q;
     }
+
+    /** Invoices dated before the dues-from date were settled outside the software: they carry no pay status. */
+    private static boolean tracked(Quotation q, LocalDate from) { return from == null || q.getQuoteDate() == null || !q.getQuoteDate().isBefore(from); }
+    private LocalDate duesFrom(Long tenantId) { return users.findById(tenantId).map(AppUser::getDuesFromDate).orElse(null); }
 
     /** Once money is recorded against an invoice it stays an invoice, and its total cannot fall below what was settled. */
     private void settledGuard(Quotation q, BigDecimal settledBefore) {

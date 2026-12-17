@@ -1335,7 +1335,10 @@ check("return below the last reading of the new meter refused", msg(hdone(ADMIN,
 ho(ADMIN, RD, "return", {**rb, "hourMeter": 60})
 check("return above it accepted although below the dispatch meter", hdone(ADMIN, RD, "return")[0] == 200 and rget(RD)["contract"]["status"] == "RETURNED")
 check("no reading after the genset is back (409)", rd(ADMIN, RD, takenAt=ago(0), hourMeter=70)[0] == 409)
-check("no reading is deleted after the genset is back (409)", rdel(ADMIN, RD, readings(RD)[-1]["id"])[0] == 409)
+check("after the genset is back an administrator can still delete a wrong site reading", rdel(ADMIN, RD, readings(RD)[-1]["id"])[0] in (200, 204))
+while readings(RD)[-1]["id"] != CHID and rdel(ADMIN, RD, readings(RD)[-1]["id"])[0] in (200, 204): pass
+check("after the genset is back the meter replacement the return was read on cannot be deleted (409)", readings(RD)[-1]["id"] == CHID
+      and (lambda r: r[0] == 409 and "replace" in r[1].get("message", "").lower())(rdel(ADMIN, RD, CHID)), readings(RD)[-1])
 
 print("\n== Diesel fills")
 fuel = lambda token, cid, photo=False, **p: call("POST", f"/rentals/{cid}/fuel", token, params=p,
@@ -1785,6 +1788,67 @@ ths = [threading.Thread(target=lambda u=u: res.append(call("GET", u, ADMIN)[0]))
 [t.start() for t in ths]; [t.join() for t in ths]
 check("to-do, bill list and dashboard read at the same moment all answer (no deadlock)", res.count(200) == len(ths), res)
 check("to do and dashboard figures need the billing right (403)", call("GET", "/billing/todo", PRIYA)[0] == 403 and call("GET", "/dashboard/billing", PRIYA)[0] == 403)
+
+print("\n== Review fixes")
+gid.update({g["code"]: g["id"] for g in [mkg("DG-R1"), mkg("DG-R2"), mkg("DG-R3"), mkg("DG-R4")]})
+at_day = lambda d, h=18: _dt.datetime.combine(d, _dt.time(h, 0)).isoformat()
+# a read that waits on the contract while the bill is finalised must not turn it back into a draft
+RC = onrent("DG-R1", 45, 1000, hoursIncluded=None, extraHourRate=None, transportCharge=None)
+for b in [b for b in bills(RC) if b["status"] == "DRAFT"][:2]:
+    out = []
+    rd_ths = [threading.Thread(target=lambda u=u: out.append(call("GET", u, ADMIN)[0])) for u in [f"/billing/bills/{b['id']}", "/billing/todo", f"/rentals/{RC}"] * 5]
+    [t.start() for t in rd_ths]
+    fr = fin(ADMIN, b["id"])
+    [t.join() for t in rd_ths]
+    v = bill(b["id"])[1]
+    check("a finalise racing reads of the same bill stays final, with its one invoice", fr[0] == 200 and v["bill"]["status"] == "FINAL" and v["invoice"] is not None
+          and v["invoice"]["id"] == fr[1]["invoice"]["id"] and set(out) == {200}, (fr[0], v["bill"]["status"], v.get("invoice"), out))
+if D45 + _dt.timedelta(days=1) <= mend(D45) and len(PS) == 2:
+    # metered, month basis: the second bill has invoiced the first month's hours; a return dated back into the first month is refused
+    RM = onrent("DG-R2", 45, 1000, hoursIncluded=300, extraHourRate=250, transportCharge=None)
+    rd(ADMIN, RM, takenAt=at_day(E0), hourMeter=1400)
+    s, r = rd(ADMIN, RM, takenAt=ago(0, 2), hourMeter=15400)
+    s2, r2 = rd(ADMIN, RM, takenAt=ago(0, 1), hourMeter=1540)
+    check("a reading below a mistyped one says to delete the mistyped one, not to record a meter replacement", s == 200 and s2 == 400
+          and "delete" in r2.get("message", "").lower() and "replaced" not in r2.get("message", "").lower(), r2)
+    rdel(ADMIN, RM, r["id"] if isinstance(r, dict) and "id" in r else readings(RM)[-1]["id"])
+    check("metered month bills finalised", finall(RM) and all(b["status"] == "FINAL" for b in bills(RM)), bills(RM))
+    r = ho(ADMIN, RM, "return", {**hbody, "at": at_day(E0, 20), "hourMeter": 1400, "fuelPercent": 80})
+    check("metered: a return dated before the month whose hours are already invoiced is refused, naming the bill to reopen", r[0] == 409 and "reopen" in r[1].get("message", "").lower(), r)
+    # day basis: the first period is invoiced for every day; a return dated inside it is refused
+    RY = onrent("DG-R3", 45, 200, rentBasis="DAY", rentAmount=3000, hoursIncluded=None, extraHourRate=None, transportCharge=None)
+    prep(ADMIN)
+    yb = [b for b in bills(RY) if b["periodTo"] == iso(PS[0][1])]
+    check("day basis first period finalised", len(yb) == 1 and finall(RY) is not False and bill(yb[0]["id"])[1]["bill"]["status"] == "FINAL", bills(RY))
+    r = ho(ADMIN, RY, "return", {**hbody, "at": ago(44), "hourMeter": 300, "fuelPercent": 80})
+    check("day basis: a return dated inside a period already invoiced is refused, naming the bill to reopen", r[0] == 409 and "reopen" in r[1].get("message", "").lower(), r)
+    # month basis: a bill finalised after the return was worked out from it; the return can then no longer be corrected
+    RT = onrent("DG-R4", 45, 500, hoursIncluded=None, extraHourRate=None, transportCharge=None)
+    first = [b for b in bills(RT) if b["periodFrom"] == iso(PS[0][0])][0]
+    fin(ADMIN, first["id"])
+    s, rr = rd(ADMIN, RT, takenAt=ago(3), hourMeter=520)
+    ho(ADMIN, RT, "return", {**hbody, "at": ago(2), "hourMeter": 530, "fuelPercent": 80}); hphoto(ADMIN, RT, "return")
+    check("returned", hdone(ADMIN, RT, "return")[0] == 200)
+    rid = readings(RT)[-1]["id"]
+    check("after the genset is back only an administrator deletes a reading (403 for its author)", rdel(BILLER, RT, rid)[0] in (403,))
+    check("administrator deletes a site reading no bill used after the genset is back", rdel(ADMIN, RT, rid)[0] == 200 and readings(RT) == [], readings(RT))
+    cut = [b for b in bills(RT) if not b["finalBill"] and b["status"] == "DRAFT"]
+    check("the month cut at the return is finalised after the return", len(cut) == 1 and fin(ADMIN, cut[0]["id"])[0] == 200, bills(RT))
+    r = ho(ADMIN, RT, "return", {**hbody, "at": ago(0, 1), "hourMeter": 530, "fuelPercent": 80})
+    check("a return used by a bill finalised after it cannot be corrected until that bill is reopened", r[0] == 409 and "reopen" in r[1].get("message", "").lower(), r)
+# invoices dated before the dues-from date carry no pay status
+cput(duesFromDate=iso(td + _dt.timedelta(days=1)))
+check("an invoice dated before the dues-from date shows no pay status in the list or on its page", qrow(SI)["payStatus"] is None
+      and call("GET", f"/quotations/{SI}", ADMIN)[1].get("payStatus") is None, (qrow(SI)["payStatus"], call("GET", f"/quotations/{SI}", ADMIN)[1].get("payStatus")))
+cput(duesFromDate=iso(td - _dt.timedelta(days=400)))
+# a sale invoice without a due date ages from its invoice date
+s, nq = quote(ADMIN, "Late Payer Ltd", "Bhosari", 5, [("Panel", "540W", "Waaree", 1, 10000, None)])
+s, nInv = call("POST", f"/quotations/{nq['id']}/convert", ADMIN, params={"type": "INVOICE"})
+body = call("GET", f"/quotations/{nInv['id']}", ADMIN)[1]
+body.update({"quoteDate": iso(td - _dt.timedelta(days=40)), "dueDate": None})
+s, up = call("PUT", f"/quotations/{nInv['id']}", ADMIN, body)
+row = next((r for r in dues()[1]["rows"] if r["invoiceId"] == nInv["id"]), None)
+check("a sale invoice without a due date counts days overdue from its invoice date", s == 200 and row is not None and row["daysOverdue"] == 40, (s, row))
 
 ok = sum(1 for r in results if r[0]); bad = [r for r in results if not r[0]]
 print(f"\n{ok}/{len(results)} checks passed")

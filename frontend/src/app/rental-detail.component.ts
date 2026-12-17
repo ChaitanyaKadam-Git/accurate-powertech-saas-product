@@ -146,7 +146,7 @@ const EMPTY: RentalContract = { customerId: null, gensetId: null, siteAddress: '
         @if (depositError) { <p class="error">{{ depositError }}</p> }
       </div>
 
-      @if (showReadings) { <readings-card [contractId]="d.contract.id!" [readings]="d.readings" [canAdd]="canEdit && status === 'ON_RENT'" (changed)="reload()" /> }
+      @if (showReadings) { <readings-card [contractId]="d.contract.id!" [readings]="d.readings" [canAdd]="canEdit && status === 'ON_RENT'" [canDelete]="(canEdit && status === 'ON_RENT') || (auth.isAdmin() && status === 'RETURNED')" (changed)="reload()" /> }
       @if (showFuel) { <fuel-card [contractId]="d.contract.id!" [entries]="d.fuelEntries" [canAdd]="canEdit && status === 'ON_RENT'" (changed)="reload()" /> }
       @if (showBills) { <bills-card [bills]="d.bills" [emptyText]="needsBillingStart ? 'No bills until the billing start is set.' : 'No bills yet. They are prepared from the dispatch on.'" /> }
 

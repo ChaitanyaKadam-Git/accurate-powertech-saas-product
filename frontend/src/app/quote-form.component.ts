@@ -266,7 +266,7 @@ const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() 
         @if (auth.can('PDF', 'DOWNLOAD')) { <button type="button" (click)="save(true)">Save and download PDF</button> }
       } @else { <p class="hint">You have view-only access to this statement.</p> }
     </form>
-    @if (id && form.value.docType === 'INVOICE' && auth.can('BILLING', 'VIEW')) { <invoice-payments [invoiceId]="id" /> }
+    @if (id && form.value.docType === 'INVOICE' && payTracked && auth.can('BILLING', 'VIEW')) { <invoice-payments [invoiceId]="id" /> }
   `
 })
 export class QuoteFormComponent implements OnInit {
@@ -293,6 +293,8 @@ export class QuoteFormComponent implements OnInit {
   lines = LINES;
   enquiryRef = '';
   rentalBillId: number | null = null;
+  /** False for invoices dated before the dues-from date: they were settled outside the software. */
+  payTracked = true;
   invoicesOn = INVOICES_ENABLED;
   get isInvoice() { return this.form.value.docType === 'PROFORMA' || this.form.value.docType === 'INVOICE'; }
   get docLabel() { return docTypeOf(this.form.value.docType).label; }
@@ -355,6 +357,7 @@ export class QuoteFormComponent implements OnInit {
     this.api.get(this.id).subscribe({ next: q => {
       const { items, sections, ...rest } = q;
       this.rentalBillId = (q as any).rentalBillId ?? null;
+      this.payTracked = (q as any).payStatus != null;
       this.form.patchValue(this.clean(rest));
       this.form.patchValue({ enquiryId: q.enquiryId ?? null, customerId: q.customerId ?? null });
       if (q.enquiryId) this.api.enquiry(q.enquiryId).subscribe({ next: d => (this.enquiryRef = d.enquiry.refNo ?? ''), error: () => (this.enquiryRef = '') });

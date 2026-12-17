@@ -129,7 +129,8 @@ public class RentalReadingService {
             if (in.oldMeterFinal().compareTo(last.meter()) < 0)
                 throw bad("Last reading of the old meter (" + num(in.oldMeterFinal()) + ") cannot be below the previous reading (" + num(last.meter()) + ")");
         } else if (in.hourMeter().compareTo(last.meter()) < 0) {
-            throw bad("Hour meter (" + num(in.hourMeter()) + ") is below the previous reading (" + num(last.meter()) + "). If the meter was replaced, ask an administrator to record it.");
+            throw bad("Hour meter (" + num(in.hourMeter()) + ") is below the previous reading (" + num(last.meter()) + " on " + last.at().toLocalDate() + "). "
+                    + (last.site() ? "If that reading was mistyped, delete it (its author or an administrator can) and enter this one again." : "Check the number on the meter."));
         }
         RentalReading r = new RentalReading();
         r.setContractId(c.getId());
@@ -152,7 +153,10 @@ public class RentalReadingService {
         RentalReading r = readings.findByIdAndContractId(readingId, c.getId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Reading not found"));
         if (!me.admin() && !Objects.equals(r.getUserId(), me.userId()))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only " + r.getUserName() + " or an administrator can delete this reading");
-        if (c.statusValue() != RentalStatus.ON_RENT) throw RentalService.conflict("Readings can be deleted only while the genset is on rent.");
+        boolean adminAfterReturn = me.admin() && c.statusValue() == RentalStatus.RETURNED;       // a wrong site reading must stay removable until the contract closes
+        if (c.statusValue() != RentalStatus.ON_RENT && !adminAfterReturn)
+            throw RentalService.conflict(c.statusValue() == RentalStatus.RETURNED ? "After the return only an administrator can delete a reading." : "Readings can no longer be deleted on this contract.");
+        if (adminAfterReturn && r.isMeterChange()) throw RentalService.conflict("The return meter was read on the replaced meter: this replacement can no longer be deleted.");
         if (usedByFinalBill(r.getId())) throw RentalService.conflict("A finalised bill was worked out from this reading. It cannot be deleted.");
         List<RentalReading> all = readings.findByContractIdOrderByTakenAtAscIdAsc(c.getId());
         if (r.isMeterChange() && !all.get(all.size() - 1).getId().equals(r.getId()))
@@ -160,7 +164,7 @@ public class RentalReadingService {
         readings.delete(r);
         readings.flush();
         try { storage.delete(r.getImageKey()); } catch (IOException | RuntimeException ignored) { }
-        gensetFollows(me, c);
+        if (c.statusValue() == RentalStatus.ON_RENT) gensetFollows(me, c);           // after the return the genset keeps the return meter
         audit.log(me, AppModule.RENTALS, "READING_DELETE", "RentalContract", c.getId(), c.getRefNo() + ": reading " + num(r.getHourMeter()) + " of "
                 + r.getTakenAt().toLocalDate() + " by " + r.getUserName() + " deleted");
     }

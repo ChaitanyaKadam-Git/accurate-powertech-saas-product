@@ -365,8 +365,10 @@ public class RentalBillService {
     // ------------------------------------------------------------------ reading bills
     public View view(Long billId, AuthUser me) {
         RentalBill b = bills.findByIdAndTenantId(billId, me.tenantId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Bill not found"));
-        Ctx x = load(lock(b.getContractId(), me.tenantId()));
-        return view(b, x, me);
+        RentalContract c = lock(b.getContractId(), me.tenantId());
+        // the bill was read before the lock: a finalise that committed meanwhile must be seen, or saving the draft would undo it
+        if (!fresh(b)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Bill not found");
+        return view(b, load(c), me);
     }
 
     View view(RentalBill b, Ctx x, AuthUser me) {
@@ -394,6 +396,11 @@ public class RentalBillService {
         return out;
     }
 
+    /** Reads the bill again from the database; false when it is gone. */
+    private boolean fresh(RentalBill b) {
+        try { em.refresh(b); return true; } catch (jakarta.persistence.EntityNotFoundException e) { return false; }
+    }
+
     BigDecimal gstPercent(Long tenantId) { return users.findById(tenantId).map(AppUser::getRentGstPercent).orElse(new BigDecimal("18")); }
 
     public List<Row> list(AuthUser me, String status, Long contractId) {
@@ -410,8 +417,13 @@ public class RentalBillService {
         List<Row> out = new ArrayList<>();
         // Drafts are brought up to date while they are listed, under their contract's lock. Two lists read at the same moment
         // must take those locks in one order (contract id), or each ends up waiting for the other.
-        for (Long cid : found.stream().filter(RentalBill::isDraft).map(RentalBill::getContractId).distinct().sorted().toList())
-            ctx.put(cid, load(lock(cid, me.tenantId())));
+        List<Long> locked = found.stream().filter(RentalBill::isDraft).map(RentalBill::getContractId).distinct().sorted().toList();
+        Map<Long, RentalContract> held = new HashMap<>();
+        for (Long cid : locked) held.put(cid, lock(cid, me.tenantId()));
+        // bills read before the locks may have been finalised or removed meanwhile: read them again before any draft is saved
+        found = found.stream().filter(b -> !locked.contains(b.getContractId()) || fresh(b))
+                .filter(b -> status == null || status.isBlank() || b.getStatus().equalsIgnoreCase(status.trim())).toList();
+        for (Long cid : locked) ctx.put(cid, load(held.get(cid)));
         for (RentalBill b : found) {
             Ctx x = ctx.get(b.getContractId());
             if (x == null) ctx.put(b.getContractId(), x = load(contracts.findByIdAndTenantId(b.getContractId(), me.tenantId()).orElseThrow()));
@@ -599,9 +611,30 @@ public class RentalBillService {
         return out;
     }
 
+    /**
+     * A return may not be dated inside what a finalised bill has already invoiced and no credit can give back: on day basis,
+     * days after the return; on month basis with extra hours, the running hours of the month the return falls in (they were
+     * closed by the next month's bill, and the final bill would charge them again). Reopening those bills first lets it through.
+     */
+    public void guardReturnDate(RentalContract c, LocalDate returnDay) {
+        Terms t = new Terms(c.getRentBasis(), c.getRentAmount(), c.getHoursIncluded(), c.getExtraHourRate(), c.getOperatorCharge(), c.getTransportCharge(),
+                "OWNER".equals(c.getFuelBy()));
+        for (RentalBill b : bills.findByContractIdOrderByPeriodFromAscFinalBillAscIdAsc(c.getId())) {
+            if (b.isDraft() || b.isFinalBill()) continue;
+            boolean cut = t.monthly() ? t.metered() && b.getPeriodFrom().isAfter(returnDay) : b.getPeriodTo().isAfter(returnDay);
+            if (cut) throw RentalService.conflict("The bill for " + b.getPeriodFrom() + " to " + b.getPeriodTo() + " is already final and has invoiced "
+                    + (t.monthly() ? "the running hours up to its period, which a return on " + returnDay + " would charge again"
+                                   : "days after " + returnDay)
+                    + ". An administrator can reopen that bill and any after it first, then record the return on this date.");
+        }
+    }
+
     /** Dispatch and return values that a final bill was worked out from are frozen. */
     public void guardHandoverCorrection(RentalContract c, String kind) {
         List<RentalBill> all = bills.findByContractIdOrderByPeriodFromAscFinalBillAscIdAsc(c.getId());
+        RentalHandover back = RentalHandover.RETURN.equals(kind) ? completed(c, RentalHandover.RETURN) : null;
+        if (back != null && back.getCompletedAt() != null && all.stream().anyMatch(b -> !b.isDraft() && b.getFinalisedAt() != null && b.getFinalisedAt().isAfter(back.getCompletedAt())))
+            throw RentalService.conflict("A bill finalised after the return was worked out from its date and hour meter: they can no longer be corrected. An administrator can reopen the bills finalised since the return first.");
         if (RentalHandover.DISPATCH.equals(kind) && c.getBilledUpTo() == null && all.stream().anyMatch(b -> !b.isDraft()))
             throw RentalService.conflict("A bill of this contract is already final: the dispatch date and hour meter can no longer be corrected. An administrator can reopen the bills first.");
         if (RentalHandover.RETURN.equals(kind) && all.stream().anyMatch(b -> !b.isDraft() && b.isFinalBill()))

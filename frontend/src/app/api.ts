@@ -147,11 +147,11 @@ export interface RentalDetail {
 /** A hour-meter reading taken at the customer's site. locked: a final bill was worked out from it. */
 export interface Reading {
   id: number; takenAt: string; hourMeter: number; fuelPercent: number | null; imageKey: string | null; note: string | null; meterChange: boolean;
-  oldMeterFinal: number | null; meterChangeReason: string | null; userName: string | null; hoursSincePrevious: number | null; locked: boolean;
+  oldMeterFinal: number | null; meterChangeReason: string | null; userId: number | null; userName: string | null; hoursSincePrevious: number | null; locked: boolean;
 }
 export interface ReadingIn { takenAt: string; hourMeter: number | null; fuelPercent: number | null; note: string; meterChange: boolean; oldMeterFinal: number | null; meterChangeReason: string; }
 /** Diesel we filled on a contract where we supply it. locked: already charged on a final bill. */
-export interface FuelEntry { id: number; entryDate: string; litres: number; rate: number; amount: number; note: string | null; imageKey: string | null; userName: string | null; locked: boolean; }
+export interface FuelEntry { id: number; entryDate: string; litres: number; rate: number; amount: number; note: string | null; imageKey: string | null; userId: number | null; userName: string | null; locked: boolean; }
 export interface InvoiceRef { id: number; refNo: string; }
 /** One rent bill in a list. balance and payStatus are those of its tax invoice, once it has one. */
 export interface BillSummary {

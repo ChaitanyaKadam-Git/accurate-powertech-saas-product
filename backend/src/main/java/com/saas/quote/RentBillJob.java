@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 public class RentBillJob {
     private final RentalBillService bills;
 
-    @Scheduled(cron = "0 0 6 * * *")
+    @Scheduled(cron = "0 0 6 * * *", zone = BillingConfig.ZONE)
     public void prepareDraftBills() {
         for (Long tenantId : bills.tenantsWithRentals()) {
             try {

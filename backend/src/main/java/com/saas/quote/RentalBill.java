@@ -17,6 +17,7 @@ public class RentalBill {
     public static final String DRAFT = "DRAFT", FINAL = "FINAL";
 
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY) private Long id;
+    @JsonIgnore @Version private Long version;                              // a write from a stale copy fails instead of undoing a finalise
     @JsonIgnore @Column(nullable = false) private Long tenantId;
     @Column(nullable = false) private Long contractId;
     @Column(nullable = false) private LocalDate periodFrom, periodTo;       // the days this bill stands for
