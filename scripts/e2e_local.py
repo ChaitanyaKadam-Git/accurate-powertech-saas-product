@@ -1323,6 +1323,34 @@ check("return above it accepted although below the dispatch meter", hdone(ADMIN,
 check("no reading after the genset is back (409)", rd(ADMIN, RD, takenAt=ago(0), hourMeter=70)[0] == 409)
 check("no reading is deleted after the genset is back (409)", rdel(ADMIN, RD, readings(RD)[-1]["id"])[0] == 409)
 
+print("\n== Diesel fills")
+fuel = lambda token, cid, photo=False, **p: call("POST", f"/rentals/{cid}/fuel", token, params=p,
+                                                  files={"file": ("bill.png", png((200, 180, 40)), "image/png")} if photo else None)
+fdel = lambda token, cid, fid: call("DELETE", f"/rentals/{cid}/fuel/{fid}", token)
+fills = lambda cid: rget(cid)["fuelEntries"]
+day = lambda n: iso(td - _dt.timedelta(days=n))
+FU = onrent("DG-P3", 40, 500, fuelBy="OWNER")
+check("diesel fill on a contract where the customer buys diesel refused (409)", fuel(ADMIN, OP2, entryDate=day(5), litres=40, rate=90)[0] == 409)
+check("diesel fill after the genset is back refused (409)", fuel(ADMIN, RD, entryDate=day(5), litres=40, rate=90)[0] == 409)
+check("zero litres refused naming the field", msg(fuel(ADMIN, FU, entryDate=day(5), litres=0, rate=90), "Litres"))
+check("litres with three decimals refused", msg(fuel(ADMIN, FU, entryDate=day(5), litres=40.125, rate=90), "Litres"))
+check("zero rate refused naming the field", msg(fuel(ADMIN, FU, entryDate=day(5), litres=40, rate=0), "Rate"))
+check("missing rate refused", msg(fuel(ADMIN, FU, entryDate=day(5), litres=40), "Rate"))
+check("fill dated in the future refused", msg(fuel(ADMIN, FU, entryDate=day(-3), litres=40, rate=90), "future"))
+check("fill dated before dispatch refused", msg(fuel(ADMIN, FU, entryDate=day(60), litres=40, rate=90), "dispatch"))
+check("RENTALS:VIEW alone cannot add a fill (403)", fuel(AMIT, FU, entryDate=day(5), litres=40, rate=90)[0] == 403)
+check("another company cannot add a fill (404)", fuel(OTHER_T, FU, entryDate=day(5), litres=40, rate=90)[0] == 404)
+s, _ = fuel(PRIYA, FU, photo=True, entryDate=day(20), litres=45.25, rate=92.37, note="Pump bill 118")
+f0 = fills(FU)[0] if s == 200 else {}
+check("fill saved with amount rounded to paise and its photo", s == 200 and float(f0["amount"]) == 4179.74 and float(f0["litres"]) == 45.25
+      and f0["userName"] == "Priya Kulkarni" and call("GET", "/files", ADMIN, params={"key": f0["imageKey"]}, raw=True)[0] == 200, (s, f0))
+s, _ = fuel(SNEHA, FU, entryDate=day(25), litres=40, rate=90)
+check("fill without a photo saved; list is in date order", s == 200 and [float(x["litres"]) for x in fills(FU)] == [40, 45.25] and fills(FU)[0]["imageKey"] is None)
+check("another person cannot delete the fill (403)", fdel(SNEHA, FU, f0["id"])[0] == 403)
+check("another company cannot delete the fill (404)", fdel(OTHER_T, FU, f0["id"])[0] == 404)
+s, _ = fuel(PRIYA, FU, entryDate=day(3), litres=10, rate=91)
+check("author deletes own fill", s == 200 and fdel(PRIYA, FU, fills(FU)[-1]["id"])[0] in (200, 204) and len(fills(FU)) == 2)
+
 ok = sum(1 for r in results if r[0]); bad = [r for r in results if not r[0]]
 print(f"\n{ok}/{len(results)} checks passed")
 for r in bad: print("FAILED:", r[1], r[2])
