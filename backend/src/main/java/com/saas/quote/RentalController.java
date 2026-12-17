@@ -234,7 +234,7 @@ public class RentalController {
     public Detail cancel(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return detail(service.cancel(me, id), me); }
 
     @PostMapping("/{id}/close") @Requires(module = AppModule.RENTALS, right = Right.EDIT)
-    public Detail close(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return detail(service.close(me, id), me); }
+    public Detail close(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) { return detail(service.close(me, id, billService::closeGuard), me); }
 
     @DeleteMapping("/{id}") @Requires(module = AppModule.RENTALS, right = Right.DELETE)
     public void delete(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {

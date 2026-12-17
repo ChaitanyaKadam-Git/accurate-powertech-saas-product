@@ -24,6 +24,19 @@ public class RentalBillController {
     @PostMapping("/prepare") @Requires(module = AppModule.BILLING, right = Right.CREATE)
     public Map<String, Integer> prepare(@AuthenticationPrincipal AuthUser me) { return Map.of("created", service.prepare(me.tenantId(), me)); }
 
+    record FinaliseIn(String lateReadingReason) {}
+    record ReopenIn(String reason) {}
+
+    @PostMapping("/bills/{id}/finalise") @Requires(module = AppModule.BILLING, right = Right.EDIT)
+    public RentalBillService.View finalise(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody(required = false) FinaliseIn in) {
+        return service.finalise(me, id, in == null ? null : in.lateReadingReason());
+    }
+
+    @PostMapping("/bills/{id}/reopen") @Requires(module = AppModule.BILLING, right = Right.EDIT)
+    public RentalBillService.View reopen(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody(required = false) ReopenIn in) {
+        return service.reopen(me, id, in == null ? null : in.reason());
+    }
+
     @PostMapping("/bills/{id}/lines") @Requires(module = AppModule.BILLING, right = Right.CREATE)
     public RentalBillService.View addLine(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody RentalBillService.LineIn in) {
         return service.addLine(me, id, in);

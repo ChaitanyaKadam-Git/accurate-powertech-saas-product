@@ -90,12 +90,14 @@ public class RentalService {
     }
 
     /** RETURNED -> CLOSED, once no deposit is held any more. */
-    public RentalContract close(AuthUser me, Long contractId) {
+    /** billsSettled is the billing side's own check (every bill final); it runs after the rules of the contract itself. */
+    public RentalContract close(AuthUser me, Long contractId, java.util.function.Consumer<RentalContract> billsSettled) {
         RentalContract c = lock(contractId, me);
         if (c.statusValue() != RentalStatus.RETURNED) throw conflict("A contract can be closed only after the genset has been returned.");
         BigDecimal held = depositHeld(c.getId());
         if (held.signum() != 0) throw conflict("Rs. " + held.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
                 + " of deposit is still held. Adjust or refund it before closing the contract.");
+        billsSettled.accept(c);
         c.setStatus(RentalStatus.CLOSED.name());
         c.setUpdatedAt(Instant.now());
         save(c);

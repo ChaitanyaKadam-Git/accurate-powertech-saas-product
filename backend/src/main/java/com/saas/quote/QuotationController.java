@@ -29,8 +29,9 @@ public class QuotationController {
     private final DocTemplateService docTemplates;
     private final DocTemplateRepo templateRepo;
     private final NumberingLock numbering;
+    private final DocNumbering docNumbering;
 
-    record Summary(Long id, String docType, Long sourceId, String businessLine, Long enquiryId, Long customerId, String customerCode, String refNo, String clientName, String projectLocation, LocalDate quoteDate, BigDecimal total, String createdBy, boolean rental) {}
+    record Summary(Long id, String docType, Long sourceId, String businessLine, Long enquiryId, Long customerId, String customerCode, String refNo, String clientName, String projectLocation, LocalDate quoteDate, BigDecimal total, String createdBy, boolean rental, Long rentalBillId) {}
 
     /** Quotations this person may see: everything in the company, or only their own, depending on the role. */
     @GetMapping @Requires(module = AppModule.QUOTATIONS, right = Right.VIEW)
@@ -43,7 +44,7 @@ public class QuotationController {
                 : repo.findByOwnerIdAndCreatedByOrderByIdDesc(me.tenantId(), me.userId());
         return rows.stream()
                 .map(q -> new Summary(q.getId(), q.getDocType(), q.getSourceId(), q.getBusinessLine(), q.getEnquiryId(), q.getCustomerId(), codes.get(q.getCustomerId()), q.getRefNo(), q.getClientName(), q.getProjectLocation(), q.getQuoteDate(), q.getTotal(),
-                        q.getCreatedBy() == null ? "" : names.getOrDefault(q.getCreatedBy(), ""), q.isRental()))
+                        q.getCreatedBy() == null ? "" : names.getOrDefault(q.getCreatedBy(), ""), q.isRental(), q.getRentalBillId()))
                 .toList();
     }
 
@@ -87,6 +88,7 @@ public class QuotationController {
     public Quotation update(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody Quotation in) {
         validate(in);
         Quotation q = own(id, me);
+        notRentInvoice(q);
         String ref = q.getRefNo();
         assertRefFree(me.tenantId(), in.getRefNo(), q.getId());   // before apply(): the next query would flush the new number
         apply(q, in, me.tenantId());
@@ -102,6 +104,7 @@ public class QuotationController {
     @PostMapping("/{id}/clone") @Requires(module = AppModule.QUOTATIONS, right = Right.CREATE)
     public Quotation clone(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
         Quotation src = own(id, me);
+        notRentInvoice(src);
         Quotation c = new Quotation();
         c.setOwnerId(me.tenantId());
         c.setCreatedBy(me.userId());
@@ -122,6 +125,7 @@ public class QuotationController {
     @PostMapping("/{id}/convert") @Requires(module = AppModule.QUOTATIONS, right = Right.CREATE)
     public Quotation convert(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestParam String type) {
         Quotation src = own(id, me);
+        notRentInvoice(src);
         if (src.isRental()) throw new ResponseStatusException(HttpStatus.CONFLICT, "A rental quotation becomes a rental contract, not an invoice");
         DocType to = DocType.of(type);
         if (to == DocType.QUOTATION) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose proforma or invoice");
@@ -154,6 +158,7 @@ public class QuotationController {
     @DeleteMapping("/{id}") @Requires(module = AppModule.QUOTATIONS, right = Right.DELETE)
     public void delete(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
         Quotation q = own(id, me);
+        notRentInvoice(q);
         audit.log(me, AppModule.QUOTATIONS, "DELETE", "Quotation", q.getId(), q.getRefNo() + " for " + q.getClientName());
         repo.delete(q);
     }
@@ -196,14 +201,12 @@ public class QuotationController {
     }
 
     /** QTN/<year>/<n>: one more than the highest number used this year, so deleting a statement never repeats a number. */
-    private String nextRef(Long uid, DocType type) {
-        numbering.lock(uid, NumberingLock.STATEMENTS);   // two people saving at once must not both read the same highest number
-        String prefix = type.prefix + "/" + LocalDate.now().getYear() + "/";
-        int max = 0;
-        for (String r : repo.findRefNos(uid, prefix + "%")) {
-            try { max = Math.max(max, Integer.parseInt(r.substring(prefix.length()).trim())); } catch (NumberFormatException ignored) { }
-        }
-        return prefix + (max + 1);
+    private String nextRef(Long uid, DocType type) { return docNumbering.nextRef(uid, type); }
+
+    /** A tax invoice made from a rent bill mirrors that bill: it changes only when the bill is reopened. */
+    private static void notRentInvoice(Quotation q) {
+        if (q.getRentalBillId() != null)
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This invoice was made from a rent bill. Change it through the bill (Rent billing), not here.");
     }
 
     /** A number typed into the form must not belong to another document of the company (id = the document being edited). */

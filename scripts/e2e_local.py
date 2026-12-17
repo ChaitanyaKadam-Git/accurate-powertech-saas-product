@@ -845,6 +845,18 @@ call("DELETE", f"/quotations/{opi['id']}", ADMIN)
 print("\n== Rental contracts")
 import threading
 rent = lambda token, body: call("POST", "/rentals", token, body)
+fin = lambda t, bid, body=None: call("POST", f"/billing/bills/{bid}/finalise", t, body or {})
+def finall(cid):
+    """Finalises every draft bill of the contract in order (as administrator, with a later reading where the month end has none)."""
+    for b in call("GET", "/billing/bills", ADMIN, params={"contractId": cid})[1]:
+        if b["status"] != "DRAFT": continue
+        v = call("GET", f"/billing/bills/{b['id']}", ADMIN)[1]
+        for l in v["lines"]:
+            if float(l["amount"]) == 0: call("DELETE", f"/billing/bills/{b['id']}/lines/{l['id']}", ADMIN)
+        r = fin(ADMIN, b["id"])
+        if r[0] != 200: r = fin(ADMIN, b["id"], {"lateReadingReason": "No month-end reading was taken"})
+        if r[0] != 200: print("   finall failed", cid, b["periodFrom"], r); return False
+    return True
 gid = {g["code"]: g["id"] for g in call("GET", "/gensets", ADMIN)[1]}
 gstat = lambda code: call("GET", f"/gensets/{gid[code]}", ADMIN)[1]["genset"]["status"]
 rbase = {"customerId": cmetro["id"], "siteAddress": "Metro Hospital, Kothrud, Pune", "siteContact": "Mr. Kale", "sitePhone": "9822334455",
@@ -1087,6 +1099,8 @@ dph = rget(R1)["dispatch"]["photos"]
 check("the last photo of a completed handover cannot be removed (409)", call("DELETE", f"/rentals/{R1}/handovers/dispatch/photos/{dph[0]['id']}", ADMIN)[0] == 409)
 check("close while deposit is held refused (409)", (lambda r: r[0] == 409 and "deposit" in r[1].get("message", "").lower())(call("POST", f"/rentals/{R1}/close", ADMIN)))
 dep(ADMIN, R1, {"type": "ADJUSTED", "amount": 20000, "note": "Left door dent"}); dep(ADMIN, R1, {"type": "REFUNDED", "amount": 80000})
+check("close before the bills are final refused (409)", (lambda r: r[0] == 409 and "bill" in r[1].get("message", "").lower())(call("POST", f"/rentals/{R1}/close", ADMIN)))
+check("bills of the returned contract finalised", finall(R1))
 s, d = call("POST", f"/rentals/{R1}/close", ADMIN)
 check("contract closes once the deposit is settled", s == 200 and d["contract"]["status"] == "CLOSED" and d["actions"] == [])
 check("closed contract: no deposit entry, no edit, no correction (409)", dep(ADMIN, R1, {"type": "RECEIVED", "amount": 1})[0] == 409
@@ -1470,6 +1484,108 @@ if len(PR) == 2:
     check("usage after a billing start counts from the billed-up-to meter", vfs["bill"]["finalBill"] is True and float(vfs["bill"]["openingMeter"]) == 950
           and float(vfs["bill"]["hoursRun"]) == 50, vfs)
 check("no shortfall line when the tank came back as full as it left", not ln(vfs, "OTHER"), vfs)
+
+print("\n== Rent bill to invoice")
+reopen = lambda t, bid, reason="Wrong rate on the contract": call("POST", f"/billing/bills/{bid}/reopen", t, {"reason": reason})
+qlist = lambda: call("GET", "/quotations", ADMIN)[1]
+invno = lambda ref: int(ref.rsplit("/", 1)[1])
+maxinv = lambda: max([invno(q["refNo"]) for q in qlist() if q["docType"] == "INVOICE" and q["refNo"].startswith(f"INV/{td.year}/")] or [0])
+bl = bills(BL)
+check("BILLING:CREATE alone cannot finalise (403)", fin(BILLER, bl[0]["id"])[0] == 403)
+check("another company cannot finalise our bill (404)", fin(OTHER_T, bl[0]["id"])[0] == 404)
+check("bills are finalised in order (409)", (lambda r: r[0] == 409 and "first" in r[1].get("message", ""))(fin(ADMIN, bl[1]["id"])))
+grant("sneha@accuratepowertech.local", ["BILLING:EDIT"])
+n0 = maxinv()
+s, f0 = fin(BILLER, bl[0]["id"])
+check("first bill finalised into the next tax invoice number", s == 200 and f0["bill"]["status"] == "FINAL" and f0["invoice"]["refNo"] == f"INV/{td.year}/{n0 + 1}"
+      and f0["bill"]["finalisedBy"] == "Sneha Joshi", (s, f0, n0))
+IV0 = f0["invoice"]["id"]
+inv = call("GET", f"/quotations/{IV0}", ADMIN)[1]
+check("invoice: tax invoice for the contract's customer, GST 18, due in 7 days, site as place", inv["docType"] == "INVOICE" and inv["businessLine"] == "GENSET"
+      and inv["customerId"] == cmetro["id"] and inv["clientName"] == cmetro["name"] and float(inv["gstPercent"]) == 18 and inv["quoteDate"] == iso(td)
+      and inv["dueDate"] == iso(td + _dt.timedelta(days=7)) and inv["projectLocation"] == rbase["siteAddress"] and inv["rentalBillId"] == bl[0]["id"], inv)
+check("invoice items are the bill lines, each with the SAC code; totals agree", [(i["equipment"], float(i["qty"]), float(i["unitPrice"]), i["hsn"]) for i in inv["items"]]
+      == [(l["description"], float(l["qty"]), float(l["rate"]), "997319") for l in f0["lines"]] and float(inv["total"]) == float(f0["total"]), (inv["items"], f0["lines"]))
+check("first invoice line names the period, the genset and the contract", "DG-P4" in inv["items"][0]["equipment"] and blref in inv["items"][0]["equipment"]
+      and "Rent for" in inv["items"][0]["equipment"])
+txt = " ".join(x["content"] or "" for x in inv["sections"])
+check("invoice text says when it is payable and has no sale-of-goods wording", "Payable by" in txt and "goods" not in txt and "18% per annum" not in txt
+      and any(x["title"] == "Bank details" for x in inv["sections"]), txt)
+check("rent invoice is in the statements list and prints", any(q["id"] == IV0 and q["rentalBillId"] == bl[0]["id"] for q in qlist())
+      and call("GET", f"/quotations/{IV0}/pdf", ADMIN, raw=True)[1][:4] == b"%PDF")
+check("rent invoice cannot be edited, duplicated, converted or deleted from statements (409)", call("PUT", f"/quotations/{IV0}", ADMIN, inv)[0] == 409
+      and call("POST", f"/quotations/{IV0}/clone", ADMIN)[0] == 409 and call("POST", f"/quotations/{IV0}/convert", ADMIN, params={"type": "PROFORMA"})[0] == 409
+      and call("DELETE", f"/quotations/{IV0}", ADMIN)[0] == 409 and call("GET", f"/quotations/{IV0}", ADMIN)[0] == 200)
+s, bi = call("GET", f"/billing/invoices/{IV0}", VIKRAM)
+check("billing user opens the rent invoice through billing", s == 200 and bi["refNo"] == f0["invoice"]["refNo"] and float(bi["total"]) == float(f0["total"])
+      and len(bi["items"]) == len(f0["lines"]) and bi["billId"] == bl[0]["id"] and bi["contractRef"] == blref, (s, bi))
+sale = next(q for q in qlist() if q["docType"] == "INVOICE" and not q["rentalBillId"])
+check("billing endpoints do not open a sale invoice (404), another company's (404) or without the right (403)", call("GET", f"/billing/invoices/{sale['id']}", VIKRAM)[0] == 404
+      and call("GET", f"/billing/invoices/{IV0}", OTHER_T)[0] == 404 and call("GET", f"/billing/invoices/{IV0}", PRIYA)[0] == 403)
+check("rent invoice PDF through billing", call("GET", f"/billing/invoices/{IV0}/pdf", ADMIN, params={"inline": "true"}, raw=True)[1][:4] == b"%PDF"
+      and call("GET", f"/billing/invoices/{IV0}/pdf", PRIYA, raw=True)[0] == 403)
+check("a finalised bill takes no more lines (409)", ol(BILLER, bl[0]["id"], other)[0] == 409)
+check("finalising twice refused (409)", fin(ADMIN, bl[0]["id"])[0] == 409)
+# two people finalise the second bill at the same moment: one invoice
+res = []
+ths = [threading.Thread(target=lambda: res.append(fin(ADMIN, bl[1]["id"])[0])) for _ in range(2)]
+[t.start() for t in ths]; [t.join() for t in ths]
+check("two finalise calls at once: one succeeds, one invoice, one number", sorted(res) == [200, 409]
+      and len([q for q in qlist() if q["rentalBillId"] == bl[1]["id"]]) == 1 and maxinv() == n0 + 2, res)
+v1 = bill(bl[1]["id"])[1]
+check("second invoice charges extra hours and diesel of the month before", {"RENT", "DIESEL"} <= set(kinds(v1)) and v1["invoice"] is not None
+      and float(call("GET", f"/quotations/{v1['invoice']['id']}", ADMIN)[1]["total"]) == float(v1["total"]), v1)
+check("a reading a final bill was worked out from cannot be deleted (409)", rdel(ADMIN, BL, readings(BL)[0]["id"])[0] == 409 and readings(BL)[0]["locked"] is True)
+check("a diesel fill on a final bill cannot be deleted (409)", fdel(ADMIN, BL, fills(BL)[0]["id"])[0] == 409 and fills(BL)[0]["locked"] is True)
+dsp = rget(BL)["dispatch"]
+dbody = {**hbody, "at": dsp["at"], "hourMeter": dsp["hourMeter"], "fuelPercent": dsp["fuelPercent"]}
+check("dispatch meter or date cannot be corrected once a bill is final (409)", ho(ADMIN, BL, "dispatch", {**dbody, "hourMeter": 990})[0] == 409
+      and ho(ADMIN, BL, "dispatch", {**dbody, "at": ago(44)})[0] == 409)
+check("other dispatch details can still be corrected", ho(ADMIN, BL, "dispatch", {**dbody, "notes": "Cable returned later"})[0] == 200)
+check("billing start and operator charge are frozen once a bill is final (409)", bs(ADMIN, BL, {"billedUpTo": iso(E0), "billedUpToMeter": 1400})[0] == 409
+      and opc(ADMIN, BL, 5000)[0] == 409)
+fuel(PRIYA, BL, entryDate=iso(D45), litres=10, rate=90)
+ho(ADMIN, BL, "return", {**hbody, "at": ago(0), "hourMeter": 1500, "fuelPercent": 80}); hphoto(ADMIN, BL, "return"); hdone(ADMIN, BL, "return")
+late = [l for b in bills(BL) if b["status"] == "DRAFT" for l in ln(bill(b["id"])[1], "DIESEL") if float(l["amount"]) == 900]
+check("a fill entered late is charged once, on a bill that is still open", len(late) == 1, [bill(b["id"])[1]["lines"] for b in bills(BL)])
+# month end without a reading
+dy0 = bills(DY)[0]["id"]
+check("no month-end reading: finalise refused naming the genset and the window (409)", (lambda r: r[0] == 409 and "DG-P6" in r[1].get("message", "")
+      and "reading" in r[1].get("message", ""))(fin(BILLER, dy0)))
+check("administrator cannot finalise either while there is no later reading (409)", fin(ADMIN, dy0, {"lateReadingReason": "Site was closed"})[0] == 409)
+if td > mend(D45) + _dt.timedelta(days=5):
+    rd(PRIYA, DY, takenAt=ago(0), hourMeter=560)
+    check("a reading after the window does not unblock an ordinary user (409)", fin(BILLER, dy0)[0] == 409)
+    check("administrator must give a reason to use the later reading", msg(fin(ADMIN, dy0), "reason"))
+    s, v = fin(ADMIN, dy0, {"lateReadingReason": "Site was closed over the month end"})
+    check("administrator finalises with the later reading and the reason is kept", s == 200 and v["bill"]["lateReadingReason"] == "Site was closed over the month end"
+          and float(v["bill"]["hoursRun"]) == 360 and float(v["bill"]["closingMeter"]) == 560 and v["invoice"] is not None, (s, v))
+# a contract with nothing to charge at the end; closing; reopening
+NM = onrent("DG-P8", 0, 100, hoursIncluded=None, extraHourRate=None, transportCharge=None)
+ho(ADMIN, NM, "return", {**hbody, "at": ago(0), "hourMeter": 100, "fuelPercent": 80}); hphoto(ADMIN, NM, "return"); hdone(ADMIN, NM, "return")
+nb = bills(NM)
+check("returned the same day: one day of rent and an empty final bill", len(nb) == 2 and nb[1]["finalBill"] is True and float(nb[0]["subtotal"]) == shr(85000, (td, td))
+      and float(nb[1]["subtotal"]) == 0 and bill(nb[1]["id"])[1]["lines"] == [], nb)
+check("contract cannot be closed before its bills are final (409)", (lambda r: r[0] == 409 and "bill" in r[1].get("message", "").lower())(call("POST", f"/rentals/{NM}/close", ADMIN)))
+n1 = maxinv()
+s, vn = fin(ADMIN, nb[0]["id"])
+NIV = vn["invoice"]["id"]
+check("final bill cannot be finalised before the rent bill (order holds)", s == 200 and invno(vn["invoice"]["refNo"]) == n1 + 1)
+s, vf = fin(ADMIN, nb[1]["id"])
+check("final bill with nothing to charge is finalised without an invoice", s == 200 and vf["bill"]["status"] == "FINAL" and vf["invoice"] is None and maxinv() == n1 + 1, (s, vf))
+check("reopening is for administrators (403)", reopen(BILLER, nb[1]["id"])[0] == 403)
+check("only the latest finalised bill can be reopened (409)", reopen(ADMIN, nb[0]["id"])[0] == 409)
+check("reopening needs a reason", msg(reopen(ADMIN, nb[1]["id"], " "), "reason"))
+check("another company cannot reopen our bill (404)", reopen(OTHER_T, nb[1]["id"])[0] == 404)
+s, v = reopen(ADMIN, nb[1]["id"])
+check("final bill reopened", s == 200 and v["bill"]["status"] == "DRAFT")
+s, v = reopen(ADMIN, nb[0]["id"])
+check("rent bill reopened: its invoice is gone and the bill is a draft again", s == 200 and v["bill"]["status"] == "DRAFT" and v["invoice"] is None
+      and call("GET", f"/quotations/{NIV}", ADMIN)[0] == 404, (s, v))
+s, vn = fin(ADMIN, nb[0]["id"])
+check("finalised again: a new number, the old one is not used again", s == 200 and invno(vn["invoice"]["refNo"]) == n1 + 2, (s, vn.get("invoice") if s == 200 else vn))
+check("bills final again and contract closed", fin(ADMIN, nb[1]["id"])[0] == 200 and call("POST", f"/rentals/{NM}/close", ADMIN)[0] == 200)
+check("nothing is reopened on a closed contract (409)", reopen(ADMIN, nb[1]["id"])[0] == 409)
 
 ok = sum(1 for r in results if r[0]); bad = [r for r in results if not r[0]]
 print(f"\n{ok}/{len(results)} checks passed")

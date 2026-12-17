@@ -41,6 +41,8 @@ public class RentalBillService {
     private final UserRepo users;
     private final QuotationRepo quotations;
     private final AuditService audit;
+    private final DocNumbering numbering;
+    private final DocTemplateService docTemplates;
     private final Clock clock;
     private final jakarta.persistence.EntityManager em;
 
@@ -421,6 +423,160 @@ public class RentalBillService {
                     b.isFinalBill(), b.getStatus(), b.getSubtotal(), total, k.missingReading() != null, inv == null ? null : new InvoiceRef(inv.getId(), inv.getRefNo())));
         }
         return out;
+    }
+
+    // ------------------------------------------------------------------ draft to final, and back
+    /**
+     * Freezes the bill and, when there is something to charge, makes its tax invoice. Bills of a contract are finalised in
+     * order. Where the month end has no reading, only an administrator may go on, with the first later reading and a reason.
+     */
+    public View finalise(AuthUser me, Long billId, String lateReadingReason) {
+        RentalBill b = bills.findByIdAndTenantId(billId, me.tenantId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Bill not found"));
+        RentalContract c = lock(b.getContractId(), me.tenantId());
+        em.refresh(b);
+        if (!b.isDraft()) throw RentalService.conflict("This bill is already finalised.");
+        Ctx x = load(c);
+        for (RentalBill o : x.all()) {
+            if (o.getId().equals(b.getId())) break;
+            if (o.isDraft()) throw RentalService.conflict("Finalise the bill for " + new Period(o.getPeriodFrom(), o.getPeriodTo()).label() + " first: bills of a contract are finalised in order.");
+        }
+        Scope sc = scope(x, b);
+        if (sc == null) throw RentalService.conflict("The period of this bill no longer exists on the contract. Use Prepare bills and open the bill list again.");
+        String reason = lateReadingReason == null ? "" : lateReadingReason.trim();
+        boolean late = false;
+        if (sc.usage() >= 0 && x.terms().metered()) {
+            Close normal = closeOf(x, sc.usage(), false);
+            if (normal.problem() != null) {
+                if (!me.admin()) throw RentalService.conflict(normal.problem() + " If that is no longer possible, an administrator can finalise with the next reading.");
+                Close later = closeOf(x, sc.usage(), true);
+                if (later.problem() != null) throw RentalService.conflict(later.problem() + " There is no later reading to use either.");
+                if (reason.isEmpty()) throw bad("Give the reason for finalising with a reading taken after the month-end window");
+                late = true;
+            }
+        }
+        Calc k = recalc(b, x, late);
+        for (RentalBillLine l : k.lines())
+            if (l.getAmount().signum() == 0) throw RentalService.conflict("Fill in the rate of the line \"" + l.getDescription() + "\", or remove it, before finalising.");
+        if (b.getSubtotal().signum() < 0) throw RentalService.conflict("The bill adds up to less than zero. A credit is not billed here: remove or reduce the discount line.");
+        b.setLateReadingReason(late ? cut(reason, 600) : null);
+        b.setStatus(RentalBill.FINAL);
+        b.setFinalisedBy(me.name());
+        b.setFinalisedAt(Instant.now());
+        Quotation inv = b.getSubtotal().signum() > 0 ? invoice(me, b, k.lines(), x) : null;
+        b.setInvoiceId(inv == null ? null : inv.getId());
+        b.setUpdatedAt(Instant.now());
+        bills.saveAndFlush(b);
+        for (RentalBillLine l : k.lines())
+            if (l.getFuelEntryId() != null) fuel.findById(l.getFuelEntryId()).ifPresent(f -> { f.setBillId(b.getId()); fuel.save(f); });
+        audit.log(me, AppModule.BILLING, "FINALISE", "RentalBill", b.getId(), c.getRefNo() + ", " + new Period(b.getPeriodFrom(), b.getPeriodTo()).label()
+                + (b.isFinalBill() ? " (final bill)" : "") + ": " + (inv == null ? "nothing to charge, no invoice" : inv.getRefNo() + ", Rs. " + inv.getTotal().setScale(2, RoundingMode.HALF_UP).toPlainString())
+                + (late ? ". Later reading used: " + reason : ""));
+        return view(b, load(c), me);
+    }
+
+    /** A normal tax invoice in the INV series: one item per bill line, the company's rent GST and SAC code, due after the credit days. */
+    private Quotation invoice(AuthUser me, RentalBill b, List<RentalBillLine> billLines, Ctx x) {
+        RentalContract c = x.c();
+        AppUser company = users.findById(b.getTenantId()).orElseThrow();
+        Customer cu = customers.findByIdAndTenantId(c.getCustomerId(), b.getTenantId()).orElse(null);
+        LocalDate today = LocalDate.now(clock), due = today.plusDays(company.getInvoiceCreditDays());
+        DocTemplate t = docTemplates.defaultFor(b.getTenantId(), DocType.INVOICE, BusinessLine.GENSET);
+        Quotation q = new Quotation();
+        q.setOwnerId(b.getTenantId()); q.setCreatedBy(me.userId());
+        q.setBusinessLine(BusinessLine.GENSET.name()); q.setDocType(DocType.INVOICE.name());
+        q.setRentalBillId(b.getId());
+        q.setTemplateId(t.getId()); q.setPdfTitle(t.getPdfTitle()); q.setShowCover(false); q.setShowLetter(false); q.setShowItemPrices(true);
+        q.setCustomerId(c.getCustomerId());
+        q.setClientName(cu == null ? "" : cu.getName());
+        q.setClientAddress(cu == null ? null : cu.getAddress());
+        q.setContactPerson(cu == null ? null : cu.getContactPerson());
+        q.setPhone(cu == null ? null : cu.getPhone());
+        q.setProjectLocation(cut(c.getSiteAddress(), 255));
+        q.setCapacityKw(x.genset() == null ? BigDecimal.ZERO : x.genset().getKva());
+        q.setQuoteDate(today); q.setDueDate(due);
+        q.setGstPercent(company.getRentGstPercent());
+        int sno = 0;
+        for (RentalBillLine l : billLines) {
+            QuoteItem i = new QuoteItem();
+            i.setSno(++sno); i.setEquipment(l.getDescription()); i.setHsn(company.getRentSacCode());
+            BigDecimal exact = l.getRate() == null ? null : l.getQty().multiply(l.getRate());
+            if (exact != null && exact.compareTo(l.getAmount()) == 0) { i.setQty(l.getQty()); i.setUom(l.getUom()); i.setUnitPrice(l.getRate()); }
+            else {      // the invoice multiplies quantity by rate: where that would not give the bill's rounded amount, the amount goes in as one lot
+                i.setQty(BigDecimal.ONE); i.setUom("lot"); i.setUnitPrice(l.getAmount());
+                i.setSpecification(l.getQty().stripTrailingZeros().toPlainString() + (l.getUom() == null ? "" : " " + l.getUom()) + " at " + (l.getRate() == null ? "-" : l.getRate().toPlainString()));
+            }
+            i.setQuotation(q);
+            q.getItems().add(i);
+        }
+        int pos = 0;
+        section(q, pos++, "BOM", "Items", null, "BULLETS");
+        section(q, pos++, "OFFER", "Amount", null, "BULLETS");
+        section(q, pos++, "TEXT", "Terms of payment", "Payable by " + DAY.format(due) + ".\nRental contract " + c.getRefNo() + ", " + x.gensetLabel() + ".", "BULLETS");
+        for (QuoteSection s : docTemplates.sectionsOf(t))
+            if ("TEXT".equals(s.getKind()) && s.getTitle() != null && s.getTitle().trim().equalsIgnoreCase("Bank details")) section(q, pos++, "TEXT", s.getTitle(), s.getContent(), s.getStyle());
+        section(q, pos, "TEXT", "Declaration", "We declare that this invoice shows the actual charges for the rental described and that all particulars are true and correct.", "PARAGRAPH");
+        q.setRefNo(numbering.nextRef(b.getTenantId(), DocType.INVOICE));
+        return quotations.saveAndFlush(q);
+    }
+
+    private static void section(Quotation q, int position, String kind, String title, String content, String style) {
+        QuoteSection s = new QuoteSection();
+        s.setPosition(position); s.setKind(kind); s.setTitle(title); s.setContent(content); s.setStyle(style); s.setVisible(true);
+        s.setQuotation(q);
+        q.getSections().add(s);
+    }
+
+    /** Administrator only, latest finalised bill only: the invoice is withdrawn (its number is not used again) and the bill is a draft again. */
+    public View reopen(AuthUser me, Long billId, String reason) {
+        if (!me.admin()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only an administrator can reopen a finalised bill");
+        RentalBill b = bills.findByIdAndTenantId(billId, me.tenantId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Bill not found"));
+        RentalContract c = lock(b.getContractId(), me.tenantId());
+        em.refresh(b);
+        String why = reason == null ? "" : reason.trim();
+        if (why.isEmpty()) throw bad("Give the reason for reopening the bill");
+        if (b.isDraft()) throw RentalService.conflict("This bill is a draft already.");
+        if (c.statusValue() == RentalStatus.CLOSED) throw RentalService.conflict("This contract is closed. Its bills can no longer be reopened.");
+        Ctx x = load(c);
+        RentalBill latest = null;
+        for (RentalBill o : x.all()) if (!o.isDraft()) latest = o;
+        if (latest == null || !latest.getId().equals(b.getId())) throw RentalService.conflict("Only the latest finalised bill of a contract can be reopened.");
+        String ref = null;
+        if (b.getInvoiceId() != null) {
+            Quotation inv = quotations.findByIdAndOwnerId(b.getInvoiceId(), b.getTenantId()).orElse(null);
+            if (inv != null) {
+                ref = inv.getRefNo();
+                numbering.retire(b.getTenantId(), ref, "Rent bill reopened: " + why, me.name());
+                quotations.delete(inv);
+                quotations.flush();
+            }
+        }
+        for (RentalFuelEntry f : fuel.findByBillId(b.getId())) { f.setBillId(null); fuel.save(f); }
+        b.setStatus(RentalBill.DRAFT); b.setInvoiceId(null); b.setFinalisedBy(null); b.setFinalisedAt(null); b.setLateReadingReason(null);
+        b.setUpdatedAt(Instant.now());
+        bills.saveAndFlush(b);
+        audit.log(me, AppModule.BILLING, "REOPEN", "RentalBill", b.getId(), c.getRefNo() + ", " + new Period(b.getPeriodFrom(), b.getPeriodTo()).label()
+                + (ref == null ? "" : ": invoice " + ref + " withdrawn") + ". Reason: " + why);
+        return view(b, load(c), me);
+    }
+
+    /** A contract is closed only when nothing is left to bill on it. */
+    public void closeGuard(RentalContract c) {
+        if (c.isOpeningEntry() && c.getBilledUpTo() == null)
+            throw RentalService.conflict("This rental was entered as already running and has no billing start yet. An administrator sets it on the contract "
+                    + "(billed up to date and hour meter); then the contract can be closed.");
+        ensure(c);
+        long drafts = bills.findByContractIdOrderByPeriodFromAscFinalBillAscIdAsc(c.getId()).stream().filter(RentalBill::isDraft).count();
+        if (drafts > 0) throw RentalService.conflict(drafts + (drafts == 1 ? " bill of this contract is" : " bills of this contract are")
+                + " still draft. Finalise the bills before closing the contract.");
+    }
+
+    /** Dispatch and return values that a final bill was worked out from are frozen. */
+    public void guardHandoverCorrection(RentalContract c, String kind) {
+        List<RentalBill> all = bills.findByContractIdOrderByPeriodFromAscFinalBillAscIdAsc(c.getId());
+        if (RentalHandover.DISPATCH.equals(kind) && c.getBilledUpTo() == null && all.stream().anyMatch(b -> !b.isDraft()))
+            throw RentalService.conflict("A bill of this contract is already final: the dispatch date and hour meter can no longer be corrected. An administrator can reopen the bills first.");
+        if (RentalHandover.RETURN.equals(kind) && all.stream().anyMatch(b -> !b.isDraft() && b.isFinalBill()))
+            throw RentalService.conflict("The final bill of this contract is already final: the return date and hour meter can no longer be corrected. An administrator can reopen the bill first.");
     }
 
     // ------------------------------------------------------------------ lines typed by a person

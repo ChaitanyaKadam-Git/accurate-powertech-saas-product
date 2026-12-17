@@ -74,6 +74,8 @@ public class RentalHandoverService {
         try { lines = HandoverChecklist.clean(in.checklist()); } catch (IllegalArgumentException e) { throw bad(e.getMessage()); }
 
         boolean correction = h != null && h.isCompleted();
+        if (correction && ((in.at() != null && !in.at().equals(h.getAt())) || (in.hourMeter() != null && h.getHourMeter() != null && in.hourMeter().compareTo(h.getHourMeter()) != 0)))
+            bills.guardHandoverCorrection(c, kind);
         BigDecimal oldMeter = h == null ? null : h.getHourMeter();
         Integer oldFuel = h == null ? null : h.getFuelPercent();
         if (h == null) {
