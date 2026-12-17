@@ -18,6 +18,9 @@ public class CustomerController {
     private final EnquiryRepo enquiries;
     private final RentalContractRepo rentals;
     private final QuotationRepo quotations;
+    private final CustomerStatementService statements;
+    private final CustomerStatementRenderer statementPdf;
+    private final UserRepo users;
 
     static final Pattern EMAIL = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
     static final Pattern GSTIN = Pattern.compile("^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$");
@@ -67,6 +70,31 @@ public class CustomerController {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "\"" + c.getName() + "\" has rental contracts. Delete those first.");
         audit.log(me, AppModule.CUSTOMERS, "DELETE", "Customer", c.getId(), c.getName());
         repo.delete(c);
+    }
+
+    /** Statement of account: invoices, payments, credits and refunds, with a running balance. Default: this financial year to today. */
+    @GetMapping("/{id}/statement") @Requires(module = AppModule.BILLING, right = Right.VIEW) @Transactional(readOnly = true)
+    public CustomerStatementService.Statement statement(@AuthenticationPrincipal AuthUser me, @PathVariable Long id,
+            @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate from,
+            @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate to) {
+        return statements.statement(me, id, from, to);
+    }
+
+    @GetMapping("/{id}/statement/pdf") @Requires(module = AppModule.BILLING, right = Right.VIEW)
+    public org.springframework.http.ResponseEntity<byte[]> statementPdf(@AuthenticationPrincipal AuthUser me, @PathVariable Long id,
+            @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate from,
+            @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate to,
+            @RequestParam(defaultValue = "false") boolean inline) {
+        if (!me.can(AppModule.PDF, inline ? Right.VIEW : Right.DOWNLOAD))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You do not have permission to " + (inline ? "view" : "download") + " (" + AppModule.PDF.label + ")");
+        Customer c = statements.customer(me, id);
+        CustomerStatementService.Statement s = statements.statement(me, id, from, to);
+        AppUser company = users.findById(me.tenantId()).orElseThrow();
+        if (!inline) audit.log(me, AppModule.PDF, "DOWNLOAD", "Customer", c.getId(), "Statement of account, " + c.getName() + ", " + s.from() + " to " + s.to());
+        return org.springframework.http.ResponseEntity.ok()
+                .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION, (inline ? "inline" : "attachment") + "; filename=\"statement-" + c.getCode().replaceAll("[^A-Za-z0-9_-]", "_") + ".pdf\"")
+                .contentType(org.springframework.http.MediaType.APPLICATION_PDF)
+                .body(statementPdf.render(company.getCompanyName(), company.getAddress(), c, s));
     }
 
     record StatementRef(Long id, String refNo, String businessLine, java.time.LocalDate quoteDate, java.math.BigDecimal total, Long enquiryId) {}

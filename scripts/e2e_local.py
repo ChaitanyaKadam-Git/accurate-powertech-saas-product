@@ -1713,6 +1713,73 @@ if D45 + _dt.timedelta(days=1) <= mend(D45) and len(PS) == 2:
           (ledger(bill(bb[0]["id"])[1]["invoice"]["id"]), ledger(bill(bb[2]["id"])[1]["invoice"]["id"])))
     check("contract with credits closes", call("POST", f"/rentals/{BD}/close", ADMIN)[0] == 200)
 
+print("\n== Dues and statement")
+dues = lambda t=None, **p: call("GET", "/billing/dues", t or ADMIN, params=p)
+s, du = dues()
+rowsum = lambda rows: round(sum(float(r["balance"]) for r in rows), 2)
+check("dues list: every invoice with something open, and their sum", s == 200 and all(float(r["balance"]) != 0 for r in du["rows"])
+      and round(float(du["totalBalance"]), 2) == rowsum(du["rows"]) and len(du["rows"]) >= 3, (s, du if s != 200 else du["totalBalance"]))
+dref = {r["invoiceId"]: r for r in du["rows"]}
+check("a settled invoice is not on the dues list; an unpaid sale invoice is, without a contract", IV1 not in dref and IV0 not in dref and SI in dref
+      and dref[SI]["rentInvoice"] is False and dref[SI]["contractRef"] is None and float(dref[SI]["balance"]) == float(sq["total"]), dref.get(SI))
+check("a rent invoice on the dues list names its contract", IVD in dref and dref[IVD]["rentInvoice"] is True and dref[IVD]["contractRef"] == rget(DP)["contract"]["refNo"]
+      and float(dref[IVD]["balance"]) == 6000, dref.get(IVD))
+bk = du["buckets"]
+check("ageing buckets add up to what is owed; credits are shown apart", round(sum(float(bk[k]) for k in ("notDue", "d1_30", "d31_60", "d61_90", "over90")), 2)
+      == round(sum(float(r["balance"]) for r in du["rows"] if float(r["balance"]) > 0), 2)
+      and round(float(du["credit"]), 2) == round(-sum(float(r["balance"]) for r in du["rows"] if float(r["balance"]) < 0), 2), (bk, du["credit"]))
+if td < mend(td):
+    check("an invoice in credit shows on the dues list with a negative balance", IVE in dref and float(dref[IVE]["balance"]) == -float(gross), dref.get(IVE))
+sq2 = call("GET", f"/quotations/{SI}", ADMIN)[1]
+call("PUT", f"/quotations/{SI}", ADMIN, {**sq2, "dueDate": iso(td - _dt.timedelta(days=40))})
+du2 = dues()[1]
+r40 = next(r for r in du2["rows"] if r["invoiceId"] == SI)
+check("an invoice 40 days past its due date is in the 31 to 60 days bucket", r40["daysOverdue"] == 40 and float(du2["buckets"]["d31_60"]) >= float(r40["balance"])
+      and float(du2["buckets"]["d31_60"]) - float(bk["d31_60"]) == float(r40["balance"]), (r40, du2["buckets"], bk))
+ov = dues(overdueOnly="true")[1]
+check("overdue only: just the invoices past their due date", SI in {r["invoiceId"] for r in ov["rows"]} and all(r["daysOverdue"] > 0 for r in ov["rows"])
+      and round(float(ov["totalBalance"]), 2) == rowsum(ov["rows"]), ov)
+check("dues by customer and by invoice number", all(r["customerId"] == cmetro["id"] for r in dues(customerId=cmetro["id"])[1]["rows"])
+      and SI in [r["invoiceId"] for r in dues(q=sq["refNo"])[1]["rows"]] and all(sq["refNo"] in r["refNo"] for r in dues(q=sq["refNo"])[1]["rows"])
+      and dues(q="no such invoice anywhere")[1]["rows"] == [])
+cput(duesFromDate=iso(td + _dt.timedelta(days=1)))
+check("invoices dated before the dues-from date are left out", dues()[1]["rows"] == [] and float(dues()[1]["totalBalance"]) == 0)
+cput(duesFromDate=iso(td - _dt.timedelta(days=400)))
+check("and are back when the date is moved back", round(float(dues()[1]["totalBalance"]), 2) == round(float(du2["totalBalance"]), 2))
+check("dues: no billing right (403); another company sees none of ours", dues(PRIYA)[0] == 403 and dues(OTHER_T)[1]["rows"] == [])
+stmt = lambda cid, t=None, **p: call("GET", f"/customers/{cid}/statement", t or ADMIN, params=p)
+s, st = stmt(cmetro["id"])
+fy = _dt.date(td.year if td.month >= 4 else td.year - 1, 4, 1)
+tot = lambda k: sum(float(r[k] or 0) for r in st["rows"])
+check("statement: this financial year by default, running balance adds up", s == 200 and st["from"] == iso(fy) and st["to"] == iso(td)
+      and round(float(st["closing"]), 2) == round(float(st["opening"]) + tot("debit") - tot("credit") - tot("tds"), 2)
+      and round(float(st["rows"][-1]["balance"]), 2) == round(float(st["closing"]), 2), (s, st if s != 200 else (st["opening"], st["closing"])))
+check("statement closing balance equals the customer's dues", round(float(st["closing"]), 2) == rowsum(dues(customerId=cmetro["id"])[1]["rows"]), st["closing"])
+skinds = {r["kind"] for r in st["rows"]}
+check("statement shows invoices, payments with TDS and deposit settlements", {"INVOICE", "PAYMENT"} <= skinds and any(float(r["tds"] or 0) == 1234.56 for r in st["rows"])
+      and any(r["ref"] == vd["invoice"]["refNo"] and r["kind"] == "INVOICE" and float(r["debit"]) == float(TD) for r in st["rows"]), skinds)
+if td < mend(td):
+    check("statement shows the rent credit with the days it covers", any(r["kind"] == "RENT_CREDIT" and "early return" in r["description"] and float(r["credit"]) == float(gross)
+          for r in st["rows"]), [r for r in st["rows"] if r["kind"] == "RENT_CREDIT"])
+heldsum = round(sum(float(r["depositHeld"]) for r in call("GET", "/rentals", ADMIN)[1] if r["customerId"] == cmetro["id"] and r["status"] != "CLOSED"), 2)
+check("statement shows the deposit held apart from the balance", round(float(st["depositHeld"]), 2) == heldsum and heldsum >= 49000, (st["depositHeld"], heldsum))
+s, st2 = stmt(cmetro["id"], **{"from": iso(td + _dt.timedelta(days=2)), "to": iso(td + _dt.timedelta(days=3))})
+check("a later date range carries everything in its opening balance", s == 200 and st2["rows"] == [] and float(st2["opening"]) == float(st["closing"]) == float(st2["closing"]), st2)
+check("statement range must be in order", msg(stmt(cmetro["id"], **{"from": iso(td), "to": iso(td - _dt.timedelta(days=5))}), "From"))
+check("statement: no billing right (403); another company's customer (404)", stmt(cmetro["id"], PRIYA)[0] == 403 and stmt(cmetro["id"], OTHER_T)[0] == 404)
+check("statement PDF downloads; needs the billing right", call("GET", f"/customers/{cmetro['id']}/statement/pdf", ADMIN, raw=True)[1][:4] == b"%PDF"
+      and call("GET", f"/customers/{cmetro['id']}/statement/pdf", PRIYA, raw=True)[0] == 403)
+s, todo = call("GET", "/billing/todo", ADMIN)
+check("to do: draft bills, contracts without a recent reading, contracts without a billing start", s == 200
+      and {b["id"] for b in bills(FU) if b["status"] == "DRAFT"} <= {b["id"] for b in todo["drafts"]} and FU in {r["contractId"] for r in todo["readingsOverdue"]}
+      and DP not in {r["contractId"] for r in todo["readingsOverdue"]} and todo["billingStartMissing"] == [], (s, todo if s != 200 else list(todo)))
+fur = next(r for r in todo["readingsOverdue"] if r["contractId"] == FU)
+check("a contract without a reading says since when", fur["days"] == 40 and fur["gensetCode"] == "DG-P3" and fur["lastReading"] == iso(td - _dt.timedelta(days=40)), fur)
+s, db = call("GET", "/dashboard/billing", ADMIN)
+check("dashboard figures for billing", s == 200 and db["draftBills"] == len(todo["drafts"]) and db["readingsOverdue"] == len(todo["readingsOverdue"])
+      and round(float(db["overdueAmount"]), 2) == rowsum(ov["rows"]), (s, db))
+check("to do and dashboard figures need the billing right (403)", call("GET", "/billing/todo", PRIYA)[0] == 403 and call("GET", "/dashboard/billing", PRIYA)[0] == 403)
+
 ok = sum(1 for r in results if r[0]); bad = [r for r in results if not r[0]]
 print(f"\n{ok}/{len(results)} checks passed")
 for r in bad: print("FAILED:", r[1], r[2])
