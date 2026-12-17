@@ -2,20 +2,23 @@ import { Component, OnInit, inject } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { Api, Customer, Genset, RentalContract, RentalDetail, rentalBadge } from './api';
+import { Api, BillSummary, Customer, Genset, RentalContract, RentalDetail, periodLabel, rentalBadge } from './api';
 import { AuthService } from './auth';
 import { IconComponent } from './icon.component';
 import { PhotoGridComponent } from './photo-grid.component';
 import { HandoverCardComponent } from './handover-card.component';
+import { ReadingsCardComponent } from './readings-card.component';
+import { FuelCardComponent } from './fuel-card.component';
+import { BillsCardComponent } from './bills-card.component';
 
 function today() { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); }
 const EMPTY: RentalContract = { customerId: null, gensetId: null, siteAddress: '', siteContact: '', sitePhone: '', startDate: null, expectedEndDate: null,
   rentBasis: 'MONTH', rentAmount: null, hoursIncluded: null, extraHourRate: null, fuelBy: 'CUSTOMER', depositRequired: null, transportCharge: null,
-  operatorCharge: null, signedOn: null, notes: '', openingHourMeter: null };
+  operatorCharge: null, signedOn: null, notes: '', openingHourMeter: null, billedUpTo: null, billedUpToMeter: null };
 
 /** One rental contract: terms, genset, signed copy, deposit, dispatch and return. Also the "new contract" form. */
 @Component({
-    imports: [FormsModule, DecimalPipe, DatePipe, IconComponent, RouterLink, PhotoGridComponent, HandoverCardComponent],
+    imports: [FormsModule, DecimalPipe, DatePipe, IconComponent, RouterLink, PhotoGridComponent, HandoverCardComponent, ReadingsCardComponent, FuelCardComponent, BillsCardComponent],
     template: `
     <p><a routerLink="/rentals">&larr; Rental contracts</a></p>
     @if (error) { <p class="error">{{ error }}</p> }
@@ -41,8 +44,17 @@ const EMPTY: RentalContract = { customerId: null, gensetId: null, siteAddress: '
       @if (actionError) { <p class="error">{{ actionError }}</p> }
       @if (d.contract.status === 'DRAFT') { <p class="notice">Draft: nothing is held yet. Choose the genset, save, then confirm to reserve it.</p> }
       @if (d.contract.status === 'CONFIRMED') { <p class="notice">{{ d.genset?.code }} is reserved. To dispatch: mark the agreement as signed, record the deposit, then complete the dispatch below.</p> }
-      @if (d.contract.status === 'RETURNED') { <p class="notice">The genset is back. Adjust or refund the deposit, then close the contract.</p> }
+      @if (d.contract.status === 'RETURNED') { <p class="notice">The genset is back. Finalise the bills, adjust or refund the deposit, then close the contract.</p> }
       @if (d.contract.openingEntry) { <p class="hint">Entered as a rental that was already running.</p> }
+      @if (needsBillingStart) {
+        <p class="notice"><b>Billing start not set.</b> This rental was entered as already running, so the software does not know up to which day rent was billed outside it. No bills are prepared until an administrator sets it.
+          @if (auth.isAdmin()) { <button class="link" (click)="openStart()">Set billing start</button> }</p>
+      } @else if (d.contract.billedUpTo) {
+        <p class="hint">Billed outside the software up to {{ d.contract.billedUpTo | date: 'dd MMM yyyy' }} (hour meter {{ d.contract.billedUpToMeter | number: '1.1-1' }}); bills here start the next day.
+          @if (canSetStart) { <button class="link" (click)="openStart()">Change</button> }</p>
+      } @else if (canSetStart) {
+        <p class="hint">Rent already billed by hand for part of this contract? <button class="link" (click)="openStart()">Set billing start</button></p>
+      }
       @if (d.contract.overrideReason) { <p class="notice"><b>Dispatch allowed by {{ d.contract.overrideBy }}</b> without the signed agreement or the full deposit. Reason: {{ d.contract.overrideReason }}</p> }
     }
 
@@ -75,9 +87,14 @@ const EMPTY: RentalContract = { customerId: null, gensetId: null, siteAddress: '
             <label>Diesel by<select [(ngModel)]="f.fuelBy" [disabled]="locked"><option value="CUSTOMER">Customer</option><option value="OWNER">Us (charged at actuals)</option></select></label>
             <label>Security deposit required (&#8377;)<input type="number" min="0" [(ngModel)]="f.depositRequired" [disabled]="locked" /></label>
             <label>Transport charge (&#8377;)<input type="number" min="0" [(ngModel)]="f.transportCharge" [disabled]="locked" /></label>
-            <label>Operator charge (&#8377;)<input type="number" min="0" [(ngModel)]="f.operatorCharge" [disabled]="locked" /></label>
+            <label>Operator charge (&#8377; per {{ f.rentBasis === 'DAY' ? 'day' : 'month' }})<input type="number" min="0" [(ngModel)]="f.operatorCharge" [disabled]="locked" />
+              @if (canFixOperator) { <span class="small"><button type="button" class="link" (click)="openOperator()">Correct operator charge</button></span> }</label>
             @if (!opening) { <label>Agreement signed on<input type="date" [(ngModel)]="f.signedOn" [max]="todayStr" />@if (!locked) { <span class="muted small">Needed before dispatch.</span> }</label> }
-            @if (opening) { <label><span>Hour meter when it went out <span class="req">*</span></span><input type="number" min="0" step="0.1" [(ngModel)]="f.openingHourMeter" /></label> }
+            @if (opening) {
+              <label><span>Hour meter when it went out <span class="req">*</span></span><input type="number" min="0" step="0.1" [(ngModel)]="f.openingHourMeter" /></label>
+              <label><span>Rent already billed up to <span class="req">*</span></span><input type="date" [(ngModel)]="f.billedUpTo" [max]="todayStr" /><span class="muted small">Bills made here start the next day.</span></label>
+              <label><span>Hour meter on that day <span class="req">*</span></span><input type="number" min="0" step="0.1" [(ngModel)]="f.billedUpToMeter" /></label>
+            }
             <label class="wide">Notes<textarea rows="2" [(ngModel)]="f.notes"></textarea></label>
           </div>
         </fieldset>
@@ -129,6 +146,10 @@ const EMPTY: RentalContract = { customerId: null, gensetId: null, siteAddress: '
         @if (depositError) { <p class="error">{{ depositError }}</p> }
       </div>
 
+      @if (showReadings) { <readings-card [contractId]="d.contract.id!" [readings]="d.readings" [canAdd]="canEdit && status === 'ON_RENT'" (changed)="reload()" /> }
+      @if (showFuel) { <fuel-card [contractId]="d.contract.id!" [entries]="d.fuelEntries" [canAdd]="canEdit && status === 'ON_RENT'" (changed)="reload()" /> }
+      @if (showBills) { <bills-card [bills]="d.bills" [emptyText]="needsBillingStart ? 'No bills until the billing start is set.' : 'No bills yet. They are prepared from the dispatch on.'" /> }
+
       @if (showDispatch) { <handover-card [contractId]="d.contract.id!" kind="dispatch" [handover]="d.dispatch" [canEdit]="canEdit && d.contract.status !== 'CLOSED'" (changed)="set($event)" /> }
       @if (showReturn) { <handover-card [contractId]="d.contract.id!" kind="return" [handover]="d.returned" [canEdit]="canEdit && d.contract.status !== 'CLOSED'" (changed)="set($event)" /> }
     }
@@ -149,11 +170,43 @@ const EMPTY: RentalContract = { customerId: null, gensetId: null, siteAddress: '
             <label>Mode<select [(ngModel)]="dep.mode"><option>Bank transfer</option><option>UPI</option><option>Cheque</option><option>Cash</option></select></label>
             <label>Reference (UTR, cheque number)<input [(ngModel)]="dep.reference" /></label>
           }
+          @if (dep.type === 'ADJUSTED' && openInvoices.length) {
+            <label class="wide">Set against invoice<select [(ngModel)]="dep.invoiceId" (ngModelChange)="pickInvoice()"><option [ngValue]="null">None: kept for damage or other dues</option>
+              @for (b of openInvoices; track b.id) { <option [ngValue]="b.invoice!.id">{{ b.invoice!.refNo }} · {{ period(b.periodFrom, b.periodTo) }} · open &#8377;{{ b.balance | number: '1.2-2' }}</option> }</select>
+              <span class="muted small">The amount then counts as paid on that invoice.</span></label>
+          }
           <label class="wide">Note<input [(ngModel)]="dep.note" [placeholder]="dep.type === 'ADJUSTED' ? 'What it was kept for' : ''" /></label>
         </div>
+        @if (dep.type === 'REFUNDED' && stillOpen.length) {
+          <p class="notice"><b>Still open on this contract:</b> {{ stillOpen.join('; ') }}. {{ auth.isAdmin() ? 'As administrator you can refund all the same.' : 'Settle these first; only an administrator can refund while they are open.' }}</p>
+        }
         <p class="hint">Held now: &#8377;{{ d?.depositHeld | number: '1.0-2' }}. An entry cannot be edited later; a wrong one is deleted by an administrator and entered again.</p>
         @if (depError) { <p class="error">{{ depError }}</p> }
         <div style="margin-top:12px"><button [disabled]="busy" (click)="saveDeposit()">Add entry</button><button class="ghost" (click)="dep = null">Cancel</button></div>
+      </div></div>
+    }
+
+    @if (start) {
+      <div class="modal-bg"><div class="modal">
+        <div class="modal-h"><h3>Billing start</h3><button class="icon-btn" (click)="start = null" aria-label="Close"><app-icon name="x" /></button></div>
+        <p>Up to which day was rent for this contract already billed outside the software? Bills made here start the next day, and running hours are counted from the hour meter on that day.</p>
+        <div class="grid">
+          <label><span>Billed up to <span class="req">*</span></span><input type="date" [(ngModel)]="start.billedUpTo" [max]="todayStr" /></label>
+          <label><span>Hour meter on that day <span class="req">*</span></span><input type="number" min="0" step="0.1" inputmode="decimal" [(ngModel)]="start.billedUpToMeter" /></label>
+        </div>
+        <p class="hint">It can be changed until the first bill of this contract is finalised.</p>
+        @if (startError) { <p class="error">{{ startError }}</p> }
+        <div style="margin-top:12px"><button [disabled]="busy" (click)="saveStart()">Save</button><button class="ghost" (click)="start = null">Cancel</button></div>
+      </div></div>
+    }
+
+    @if (operator) {
+      <div class="modal-bg"><div class="modal">
+        <div class="modal-h"><h3>Correct operator charge</h3><button class="icon-btn" (click)="operator = null" aria-label="Close"><app-icon name="x" /></button></div>
+        <p>The operator charge is billed per {{ d?.contract?.rentBasis === 'DAY' ? 'day' : 'month' }}, like the rent. If the figure on this contract meant something else, put it right here before the first bill is finalised.</p>
+        <label>Operator charge (&#8377; per {{ d?.contract?.rentBasis === 'DAY' ? 'day' : 'month' }})<input type="number" min="0" step="0.01" [(ngModel)]="operator.value" /></label>
+        @if (startError) { <p class="error">{{ startError }}</p> }
+        <div style="margin-top:12px"><button [disabled]="busy" (click)="saveOperator()">Save</button><button class="ghost" (click)="operator = null">Cancel</button></div>
       </div></div>
     }
 
@@ -182,7 +235,10 @@ export class RentalDetailComponent implements OnInit {
   customers: Customer[] = [];
   gensets: Genset[] = [];
   error = ''; formError = ''; actionError = ''; depositError = ''; busy = false; saved = false;
-  dep: { type: string; amount: number | null; date: string | null; mode: string; reference: string; note: string } | null = null;
+  dep: { type: string; amount: number | null; date: string | null; mode: string; reference: string; note: string; invoiceId: number | null } | null = null;
+  start: { billedUpTo: string; billedUpToMeter: number | null } | null = null; startError = '';
+  operator: { value: number | null } | null = null;
+  period = periodLabel;
   depError = '';
   swap = false; swapTo: number | null = null; swapError = '';
 
@@ -194,6 +250,24 @@ export class RentalDetailComponent implements OnInit {
   get readOnly() { return this.isNew ? false : !this.canEdit || this.status === 'CLOSED' || this.status === 'CANCELLED'; }
   get showDispatch() { return !!this.d && (!!this.d.dispatch || this.status === 'CONFIRMED'); }
   get showReturn() { return !!this.d && (!!this.d.returned || this.status === 'ON_RENT'); }
+  get showReadings() { return !!this.d && ['ON_RENT', 'RETURNED', 'CLOSED'].includes(this.status); }
+  get showFuel() { return this.showReadings && this.d!.contract.fuelBy === 'OWNER'; }
+  get showBills() { return this.showReadings && this.auth.can('BILLING', 'VIEW'); }
+  get needsBillingStart() { const c = this.d?.contract; return !!c && !!c.openingEntry && !c.billedUpTo && ['ON_RENT', 'RETURNED'].includes(this.status); }
+  private get noFinalBill() { return !(this.d?.bills || []).some(b => b.status === 'FINAL'); }
+  /** Administrator, after dispatch, until the first bill is final. Without the billing right the bills are not sent, so the server decides. */
+  get canSetStart() { return this.auth.isAdmin() && ['ON_RENT', 'RETURNED'].includes(this.status) && this.noFinalBill; }
+  get canFixOperator() { return this.canSetStart && this.locked; }
+  /** Invoices of this contract with something left to pay. */
+  get openInvoices(): BillSummary[] { return (this.d?.bills || []).filter(b => !!b.invoice && Number(b.balance || 0) > 0); }
+  get stillOpen(): string[] {
+    const out: string[] = [];
+    for (const b of this.d?.bills || []) {
+      if (b.status === 'DRAFT' && Number(b.total) !== 0) out.push('draft bill for ' + periodLabel(b.periodFrom, b.periodTo));
+      else if (b.invoice && Number(b.balance || 0) > 0) out.push(`${b.invoice.refNo} with ₹${Number(b.balance).toFixed(2)} outstanding`);
+    }
+    return out;
+  }
   get short() { const c = this.d?.contract; return c ? Math.max(0, Number(c.depositRequired || 0) - Number(this.d?.depositHeld || 0)) : 0; }
   /** Free gensets, plus the one already on this draft even if it is no longer free. */
   get pickable(): Genset[] {
@@ -232,6 +306,39 @@ export class RentalDetailComponent implements OnInit {
       if (d.contract.status === 'DRAFT' && this.canEdit) this.loadGensets();
     }
   }
+  /** Readings and diesel fills change the draft bills too, so the whole contract is read again. */
+  reload() { if (this.d) this.api.rental(this.d.contract.id!).subscribe({ next: d => this.set(d), error: () => { } }); }
+
+  openStart() {
+    const c = this.d!.contract;
+    this.startError = '';
+    this.start = { billedUpTo: c.billedUpTo || '', billedUpToMeter: c.billedUpToMeter ?? null };
+  }
+  saveStart() {
+    if (!this.d || !this.start) return;
+    const meter = (this.start.billedUpToMeter as unknown) === '' || this.start.billedUpToMeter == null ? null : Number(this.start.billedUpToMeter);
+    if (!this.start.billedUpTo || meter == null) { this.startError = 'Enter the date and the hour meter on that day.'; return; }
+    this.busy = true; this.startError = '';
+    this.api.setBillingStart(this.d.contract.id!, this.start.billedUpTo, meter).subscribe({
+      next: d => { this.busy = false; this.start = null; this.set(d, true); },
+      error: e => { this.busy = false; this.startError = e.error?.message || 'Could not save the billing start'; },
+    });
+  }
+  openOperator() { this.startError = ''; this.operator = { value: this.d!.contract.operatorCharge }; }
+  saveOperator() {
+    if (!this.d || !this.operator) return;
+    const v = (this.operator.value as unknown) === '' || this.operator.value == null ? null : Number(this.operator.value);
+    this.busy = true; this.startError = '';
+    this.api.setOperatorCharge(this.d.contract.id!, v).subscribe({
+      next: d => { this.busy = false; this.operator = null; this.set(d, true); },
+      error: e => { this.busy = false; this.startError = e.error?.message || 'Could not save the operator charge'; },
+    });
+  }
+  pickInvoice() {
+    const b = this.openInvoices.find(x => x.invoice!.id === this.dep?.invoiceId);
+    if (b && this.dep && !this.dep.amount) this.dep.amount = Math.min(Number(b.balance), Number(this.d?.depositHeld || 0)) || null;
+  }
+
   private loadGensets() { this.api.rentalGensets().subscribe({ next: g => (this.gensets = g), error: () => { } }); }
 
   pickCustomer() {
@@ -246,6 +353,7 @@ export class RentalDetailComponent implements OnInit {
     const f = this.f!, n = (v: unknown) => (v === '' || v == null ? null : Number(v)), s = (v: string | null) => v || null;
     return { ...f, rentAmount: n(f.rentAmount), hoursIncluded: n(f.hoursIncluded), extraHourRate: n(f.extraHourRate), depositRequired: n(f.depositRequired),
       transportCharge: n(f.transportCharge), operatorCharge: n(f.operatorCharge), openingHourMeter: n(f.openingHourMeter),
+      billedUpTo: s(f.billedUpTo ?? null), billedUpToMeter: n(f.billedUpToMeter),
       startDate: s(f.startDate), expectedEndDate: s(f.expectedEndDate), signedOn: s(f.signedOn) };
   }
 
@@ -255,6 +363,7 @@ export class RentalDetailComponent implements OnInit {
     if (!b.customerId) { this.formError = 'Choose the customer.'; return; }
     if (!b.rentAmount || b.rentAmount <= 0) { this.formError = 'Enter the rent amount.'; return; }
     if (this.opening && (!b.gensetId || !b.startDate || b.openingHourMeter == null)) { this.formError = 'Choose the genset and enter the start date and the hour meter when it went out.'; return; }
+    if (this.opening && (!b.billedUpTo || b.billedUpToMeter == null)) { this.formError = 'Enter up to which day rent was already billed, and the hour meter on that day.'; return; }
     this.busy = true; this.formError = ''; this.saved = false;
     const done = { error: (e: any) => { this.busy = false; this.formError = e.error?.message || 'Could not save the contract'; } };
     if (this.isNew) {
@@ -299,13 +408,13 @@ export class RentalDetailComponent implements OnInit {
 
   openDeposit() {
     this.depError = '';
-    this.dep = { type: this.beforeDispatch || this.status === 'ON_RENT' ? 'RECEIVED' : 'REFUNDED', amount: this.beforeDispatch && this.short > 0 ? this.short : null, date: today(), mode: 'Bank transfer', reference: '', note: '' };
+    this.dep = { type: this.beforeDispatch || this.status === 'ON_RENT' ? 'RECEIVED' : 'REFUNDED', amount: this.beforeDispatch && this.short > 0 ? this.short : null, date: today(), mode: 'Bank transfer', reference: '', note: '', invoiceId: null };
   }
   saveDeposit() {
     if (!this.d || !this.dep) return;
     if (!this.dep.amount || Number(this.dep.amount) <= 0) { this.depError = 'Enter the amount.'; return; }
     this.busy = true; this.depError = '';
-    const e = { ...this.dep, amount: Number(this.dep.amount), mode: this.dep.type === 'ADJUSTED' ? '' : this.dep.mode };
+    const e = { ...this.dep, amount: Number(this.dep.amount), mode: this.dep.type === 'ADJUSTED' ? '' : this.dep.mode, invoiceId: this.dep.type === 'ADJUSTED' ? this.dep.invoiceId : null };
     this.api.addRentalDeposit(this.d.contract.id!, e).subscribe({
       next: d => { this.busy = false; this.dep = null; this.set(d); },
       error: err => { this.busy = false; this.depError = err.error?.message || 'Could not add the entry'; },

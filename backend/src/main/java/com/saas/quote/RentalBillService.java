@@ -51,7 +51,8 @@ public class RentalBillService {
 
     public record InvoiceRef(Long id, String refNo) {}
     public record Row(Long id, Long contractId, String contractRef, String customerName, String gensetCode, LocalDate periodFrom, LocalDate periodTo,
-                      boolean finalBill, String status, BigDecimal subtotal, BigDecimal total, boolean missingReading, InvoiceRef invoice) {}
+                      boolean finalBill, String status, BigDecimal subtotal, BigDecimal total, boolean missingReading, InvoiceRef invoice,
+                      BigDecimal balance, String payStatus) {}
     public record View(RentalBill bill, List<RentalBillLine> lines, String contractRef, Long contractId, String customerName, String gensetLabel,
                        String missingReading, BigDecimal gstPercent, BigDecimal gst, BigDecimal total, InvoiceRef invoice, List<String> actions) {}
     public record LineIn(String description, BigDecimal qty, String uom, BigDecimal rate) {}
@@ -421,7 +422,8 @@ public class RentalBillService {
             Long cid = x.c().getCustomerId();
             String name = names.computeIfAbsent(cid, id -> customers.findByIdAndTenantId(id, me.tenantId()).map(Customer::getName).orElse(""));
             out.add(new Row(b.getId(), b.getContractId(), x.c().getRefNo(), name, x.genset() == null ? null : x.genset().getCode(), b.getPeriodFrom(), b.getPeriodTo(),
-                    b.isFinalBill(), b.getStatus(), b.getSubtotal(), total, k.missingReading() != null, inv == null ? null : new InvoiceRef(inv.getId(), inv.getRefNo())));
+                    b.isFinalBill(), b.getStatus(), b.getSubtotal(), total, k.missingReading() != null, inv == null ? null : new InvoiceRef(inv.getId(), inv.getRefNo()),
+                    inv == null ? null : payments.money(inv).balance(), inv == null ? null : payments.money(inv).status()));
         }
         return out;
     }

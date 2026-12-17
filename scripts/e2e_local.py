@@ -1748,6 +1748,8 @@ cput(duesFromDate=iso(td - _dt.timedelta(days=400)))
 check("and are back when the date is moved back", round(float(dues()[1]["totalBalance"]), 2) == round(float(du2["totalBalance"]), 2))
 check("dues: no billing right (403); another company sees none of ours", dues(PRIYA)[0] == 403 and dues(OTHER_T)[1]["rows"] == [])
 stmt = lambda cid, t=None, **p: call("GET", f"/customers/{cid}/statement", t or ADMIN, params=p)
+check("a bill row carries what is still open on its invoice", bills(DP)[0]["payStatus"] == "PART" and float(bills(DP)[0]["balance"]) == 6000
+      and [b["payStatus"] for b in bills(FU) if b["status"] == "DRAFT"][:1] == [None], bills(DP)[0])
 s, st = stmt(cmetro["id"])
 fy = _dt.date(td.year if td.month >= 4 else td.year - 1, 4, 1)
 tot = lambda k: sum(float(r[k] or 0) for r in st["rows"])
