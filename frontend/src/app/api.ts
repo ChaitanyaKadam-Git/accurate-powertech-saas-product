@@ -47,7 +47,7 @@ export const SOURCES = ['Website', 'Phone call', 'Email', 'Referral', 'Repeat cu
 
 export interface Enquiry {
   id?: number; refNo?: string; businessLine: string; customerId: number | null; title: string; capacity: number | null; source: string;
-  ownerId: number | null; stage?: string; stageDate?: string; expectedValue: number | null; nextFollowUp: string | null; lostReason?: string | null;
+  productIds?: number[]; ownerId: number | null; stage?: string; stageDate?: string; expectedValue: number | null; nextFollowUp: string | null; lostReason?: string | null;
   orderNo?: string | null; orderDate?: string | null; orderValue?: number | null; deliveryDate?: string | null; installationDate?: string | null;
   commissioningDate?: string | null; warrantyUntil?: string | null; amcUntil?: string | null; notes: string; createdAt?: string; updatedAt?: string;
 }
@@ -225,7 +225,7 @@ export interface ProductPart {
 }
 export interface Product {
   id?: number; businessLine: string; name: string; code: string; capacity: number | null; description: string; active: boolean;
-  parts: ProductPart[]; total?: number; createdAt?: string; updatedAt?: string;
+  gstPercent?: number | null; parts: ProductPart[]; total?: number; createdAt?: string; updatedAt?: string;
 }
 export interface CatalogEntry { equipment: string; specification: string; make: string; uom: string; unitPrice: number; imageKey: string | null; }
 

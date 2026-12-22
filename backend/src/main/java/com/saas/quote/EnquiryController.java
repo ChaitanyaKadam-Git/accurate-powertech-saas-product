@@ -31,11 +31,12 @@ public class EnquiryController {
     private final NumberingLock numbering;
     private final RentalContractRepo rentals;
     private final GensetRepo gensets;
+    private final ProductRepo products;
 
     record Save(Long customerId, String businessLine, String title, BigDecimal capacity, String source, Long ownerId,
                 BigDecimal expectedValue, LocalDate nextFollowUp, String notes, String orderNo, LocalDate orderDate, BigDecimal orderValue,
                 LocalDate deliveryDate, LocalDate installationDate, LocalDate commissioningDate, LocalDate warrantyUntil, LocalDate amcUntil,
-                String lostReason) {}
+                String lostReason, Set<Long> productIds) {}
     record StageChange(String stage, LocalDate date, String note, String lostReason, String orderNo, BigDecimal orderValue,
                        LocalDate warrantyUntil, LocalDate amcUntil) {}
     record Note(String kind, LocalDate date, String text, LocalDate nextFollowUp) {}
@@ -282,6 +283,7 @@ public class EnquiryController {
         }
         for (BigDecimal v : new BigDecimal[]{in.capacity(), in.expectedValue(), in.orderValue()})
             if (v != null && v.signum() < 0) throw bad("Values cannot be negative");
+        applyProducts(e, in, me);
         e.setCustomerId(in.customerId());
         e.setBusinessLine(BusinessLine.of(in.businessLine()).name());
         e.setTitle(title);
@@ -301,6 +303,20 @@ public class EnquiryController {
         e.setAmcUntil(in.amcUntil());
         if (EnquiryStage.LOST.name().equals(e.getStage())) e.setLostReason(trim(in.lostReason()) == null ? e.getLostReason() : trim(in.lostReason()));
         e.setUpdatedAt(Instant.now());
+    }
+
+    /** Only Solar EPC enquiries keep items. A request without the list leaves the saved one unchanged. */
+    private void applyProducts(Enquiry e, Save in, AuthUser me) {
+        if (BusinessLine.of(in.businessLine()) != BusinessLine.SOLAR) { e.getProductIds().clear(); return; }
+        if (in.productIds() == null) return;
+        for (Long id : in.productIds()) {
+            if (e.getProductIds().contains(id)) continue;   // already saved: stays even if deactivated since
+            Product p = id == null ? null : products.findByIdAndTenantId(id, me.tenantId()).orElse(null);
+            if (p == null || !p.isActive() || !BusinessLine.SOLAR.name().equals(p.getBusinessLine()))
+                throw bad("A selected solar item is no longer available. Remove it and choose again.");
+        }
+        e.getProductIds().retainAll(in.productIds());
+        e.getProductIds().addAll(in.productIds());
     }
 
     private List<Row> rows(AuthUser me, List<Enquiry> list) {
