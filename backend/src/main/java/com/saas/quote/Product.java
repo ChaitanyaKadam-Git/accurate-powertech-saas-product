@@ -22,6 +22,7 @@ public class Product {
     private String code;                    // model / product code, e.g. KG1-125WS
     private BigDecimal capacity;            // kVA for gensets, kWp for solar
     @Column(length = 1000) private String description;
+    private BigDecimal gstPercent;          // optional; a statement made from an enquiry starts with it
     private boolean active = true;          // inactive products stay in the master but are not offered in statements
     @JsonIgnore private Long createdBy;
     private Instant createdAt, updatedAt;

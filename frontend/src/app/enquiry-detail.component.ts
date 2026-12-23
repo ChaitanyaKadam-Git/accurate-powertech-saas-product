@@ -5,13 +5,14 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Api, Enquiry, EnquiryDetail, EnquiryPhoto, LINES, SOURCES, STAGES, docTypeOf, lineOf, stageOf } from './api';
 import { AuthService } from './auth';
 import { IconComponent } from './icon.component';
+import { SolarItemsComponent } from './solar-items.component';
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const KIND: Record<string, string> = { CREATED: 'Created', STAGE: 'Stage', CALL: 'Call', VISIT: 'Visit', NOTE: 'Note', QUOTATION: 'Statement' };
 
 /** One enquiry: where it is in the customer flow, its details and dates, its statements and its timeline. */
 @Component({
-    imports: [FormsModule, DatePipe, DecimalPipe, RouterLink, IconComponent],
+    imports: [FormsModule, DatePipe, DecimalPipe, RouterLink, IconComponent, SolarItemsComponent],
     template: `
     <p><a routerLink="/enquiries">&larr; All enquiries</a></p>
     @if (d; as d) {
@@ -70,6 +71,9 @@ const KIND: Record<string, string> = { CREATED: 'Created', STAGE: 'Stage', CALL:
             <div><small>AMC until</small><b>{{ (d.enquiry.amcUntil | date: 'dd MMM yyyy') || '-' }}</b></div>
           </div>
           @if (d.enquiry.notes) { <p class="small" style="white-space:pre-line;margin-top:12px">{{ d.enquiry.notes }}</p> }
+          @if (d.enquiry.businessLine === 'SOLAR' && d.enquiry.productIds?.length) {
+            <app-solar-items [readonly]="true" [ids]="d.enquiry.productIds!" />
+          }
         </div>
 
         <div class="card">
@@ -205,6 +209,7 @@ const KIND: Record<string, string> = { CREATED: 'Created', STAGE: 'Stage', CALL:
           <label>AMC until<input type="date" [(ngModel)]="f.amcUntil" /></label>
           <label class="wide">Notes<textarea rows="3" [(ngModel)]="f.notes"></textarea></label>
         </div>
+        @if (f.businessLine === 'SOLAR') { <app-solar-items [ids]="f.productIds ?? []" (idsChange)="f.productIds = $event" /> }
         @if (formError) { <p class="error">{{ formError }}</p> }
         <div style="margin-top:12px"><button [disabled]="busy" (click)="saveEdit()">Save changes</button><button class="ghost" (click)="f = null">Cancel</button></div>
       </div></div>

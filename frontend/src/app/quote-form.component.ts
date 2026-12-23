@@ -541,8 +541,29 @@ export class QuoteFormComponent implements OnInit {
           phone: (c?.phone ?? '').replace(/\D/g, '').slice(0, 10), projectLocation: c?.city ?? '',
         });
         this.loadTemplates();
+        if (l.key === 'SOLAR' && d.enquiry.productIds?.length) this.addEnquiryItems(d.enquiry.productIds, d.enquiry.capacity);
       },
       error: () => this.loadTemplates(),
+    });
+  }
+
+  /** The enquiry's solar items become statement items at today's master prices; everything stays editable. */
+  private addEnquiryItems(ids: number[], capacity: number | null) {
+    this.api.products('SOLAR').subscribe({
+      next: all => {
+        const chosen = all.filter(p => ids.includes(p.id!)).sort((a, b) => (a.capacity ?? 0) - (b.capacity ?? 0));
+        chosen.forEach(p => {
+          if (p.parts.length) this.addParts(p);
+          else this.items.push(this.newItem({ equipment: p.name, specification: p.description ?? '', uom: 'Set', qty: 1, unitPrice: 0 }));
+        });
+        const total = chosen.reduce((s, p) => s + (Number(p.capacity) || 0), 0);
+        if (capacity == null && total) this.form.patchValue({ capacityKw: total });
+        const rates = new Set(chosen.map(p => p.gstPercent ?? null));
+        const [rate] = rates;
+        if (rates.size === 1 && rate != null) this.form.patchValue({ gstPercent: Number(rate) });
+        else if (rates.size > 1) alert('The selected solar items have different GST rates. A statement has one rate, so please check GST %.');
+      },
+      error: () => alert('The solar items of this enquiry could not be loaded. Add them with "Add a product".'),
     });
   }
 
@@ -577,12 +598,16 @@ export class QuoteFormComponent implements OnInit {
     const p = this.products.find(x => String(x.id) === id);
     if (!p) return;
     const wasEmpty = this.items.length === 0;
+    this.addParts(p);
+    if (wasEmpty && p.capacity != null) this.form.patchValue({ capacityKw: Number(p.capacity) });
+  }
+
+  private addParts(p: Product) {
     p.parts.forEach(x => {
       this.items.push(this.newItem({ equipment: x.name, specification: x.specification ?? '', make: x.make ?? '', hsn: x.hsn ?? '', uom: x.uom || 'Nos.',
         qty: Number(x.qty) || 1, unitPrice: Number(x.unitPrice) || 0, imageKey: x.imageKey }));
       if (x.imageKey) this.loadPreview(x.imageKey);
     });
-    if (wasEmpty && p.capacity != null) this.form.patchValue({ capacityKw: Number(p.capacity) });
   }
 
   /** Customer master -> client fields of this statement (the statement keeps its own copy). */

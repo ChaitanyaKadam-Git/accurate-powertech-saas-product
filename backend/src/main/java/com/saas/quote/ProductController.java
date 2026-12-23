@@ -21,12 +21,13 @@ public class ProductController {
 
     /** A part of the Parts master and how many the product needs. */
     record PartIn(Long partId, BigDecimal qty) {}
-    record Save(String businessLine, String name, String code, BigDecimal capacity, String description, Boolean active, List<PartIn> parts) {}
+    record Save(String businessLine, String name, String code, BigDecimal capacity, String description, Boolean active, List<PartIn> parts, BigDecimal gstPercent) {}
 
     /** ?line=GENSET narrows the list. The statement form reads it too, so quotation creators can see it without PRODUCTS. */
     @GetMapping
     public List<Product> list(@AuthenticationPrincipal AuthUser me, @RequestParam(required = false) String line) {
-        if (!me.can(AppModule.PRODUCTS, Right.VIEW) && !me.canAny(AppModule.QUOTATIONS, Right.CREATE, Right.EDIT))
+        if (!me.can(AppModule.PRODUCTS, Right.VIEW) && !me.canAny(AppModule.QUOTATIONS, Right.CREATE, Right.EDIT)
+                && !me.canAny(AppModule.ENQUIRIES, Right.VIEW, Right.CREATE, Right.EDIT))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You do not have permission to view (" + AppModule.PRODUCTS.label + ")");
         List<Product> all = repo.findByTenantIdOrderByBusinessLineAscNameAsc(me.tenantId());
         if (line == null || line.isBlank()) return all;
@@ -66,7 +67,7 @@ public class ProductController {
         for (int n = 2; repo.findFirstByTenantIdAndBusinessLineAndNameIgnoreCase(me.tenantId(), src.getBusinessLine(), name).isPresent(); n++)
             name = src.getName() + " (copy " + n + ")";
         List<PartIn> copy = src.getParts().stream().map(x -> new PartIn(x.getPartId(), x.getQty())).toList();
-        return create(me, new Save(src.getBusinessLine(), name, src.getCode(), src.getCapacity(), src.getDescription(), src.isActive(), copy));
+        return create(me, new Save(src.getBusinessLine(), name, src.getCode(), src.getCapacity(), src.getDescription(), src.isActive(), copy, src.getGstPercent()));
     }
 
     /** Statements keep their own copy of the items, so deleting a product never changes an existing statement. */
@@ -88,6 +89,8 @@ public class ProductController {
         repo.findFirstByTenantIdAndBusinessLineAndNameIgnoreCase(me.tenantId(), line.name(), name).filter(x -> !x.getId().equals(p.getId()))
                 .ifPresent(x -> { throw new ResponseStatusException(HttpStatus.CONFLICT, "A " + line.label + " product named \"" + name + "\" already exists"); });
         if (in.capacity() != null && in.capacity().signum() < 0) throw bad("Capacity cannot be negative");
+        if (in.gstPercent() != null && (in.gstPercent().signum() < 0 || in.gstPercent().compareTo(BigDecimal.valueOf(100)) > 0))
+            throw bad("GST must be between 0 and 100");
         List<PartIn> list = in.parts() == null ? List.of() : in.parts();
         if (list.size() > MAX_PARTS) throw bad("A product can have at most " + MAX_PARTS + " parts");
 
@@ -96,6 +99,7 @@ public class ProductController {
         p.setCode(trim(in.code()));
         p.setCapacity(in.capacity());
         p.setDescription(trim(in.description()));
+        p.setGstPercent(in.gstPercent());
         p.setActive(in.active() == null || in.active());
         p.setUpdatedAt(Instant.now());
         p.getParts().clear();

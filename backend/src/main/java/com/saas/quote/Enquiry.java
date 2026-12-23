@@ -7,6 +7,8 @@ import lombok.Setter;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 /**
  * One customer opportunity followed from the first enquiry to commissioning (the customer flow). Statements made for it
@@ -33,6 +35,9 @@ public class Enquiry {
     private BigDecimal orderValue;
     private LocalDate deliveryDate, installationDate, commissioningDate, warrantyUntil, amcUntil;
     @Column(length = 2000) private String notes;
+    @ElementCollection @CollectionTable(name = "enquiry_product", joinColumns = @JoinColumn(name = "enquiry_id"))
+    @Column(name = "product_id")
+    private Set<Long> productIds = new LinkedHashSet<>();                 // solar capacity items chosen for this enquiry
     @JsonIgnore private Long createdBy;
     private Instant createdAt, updatedAt;
 }

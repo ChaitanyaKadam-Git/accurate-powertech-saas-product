@@ -5,12 +5,13 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Api, Customer, Enquiry, EnquiryRow, EnquiryStats, LINES, SOURCES, STAGES, lineOf } from './api';
 import { AuthService } from './auth';
 import { IconComponent } from './icon.component';
+import { SolarItemsComponent } from './solar-items.component';
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 /** Customer flow: every enquiry from first contact to commissioning, as a board (one column per stage) or a list. */
 @Component({
-    imports: [FormsModule, DatePipe, DecimalPipe, RouterLink, IconComponent],
+    imports: [FormsModule, DatePipe, DecimalPipe, RouterLink, IconComponent, SolarItemsComponent],
     template: `
     <div class="page-h">
       <div><h1>Enquiries</h1><p class="muted">Every enquiry from first contact to commissioning.</p></div>
@@ -111,6 +112,7 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
           }
           <label class="wide">Notes<textarea rows="2" [(ngModel)]="f.notes"></textarea></label>
         </div>
+        @if (f.businessLine === 'SOLAR') { <app-solar-items [ids]="f.productIds ?? []" (idsChange)="f.productIds = $event" /> }
         @if (formError) { <p class="error">{{ formError }}</p> }
         <div style="margin-top:12px"><button [disabled]="busy" (click)="create()">Create enquiry</button><button class="ghost" (click)="f = null">Cancel</button></div>
       </div></div>

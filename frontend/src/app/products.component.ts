@@ -64,6 +64,7 @@ const emptyPart = (): ProductPart => ({ partId: null, qty: 1 });
             <label class="wide"><span>Product name <span class="req">*</span></span><input [(ngModel)]="f.name" [placeholder]="f.businessLine === 'GENSET' ? 'e.g. 125 kVA KOEL iGreen DG set' : 'e.g. 30 kWp rooftop on-grid system'" /></label>
             <label>Model / code<input [(ngModel)]="f.code" /></label>
             <label>Capacity ({{ lineOf(f.businessLine).unit }})<input type="number" min="0" [(ngModel)]="f.capacity" /></label>
+            <label>GST % (optional)<input type="number" min="0" max="100" step="0.1" [(ngModel)]="f.gstPercent" /></label>
             <label class="wide">Description<textarea rows="2" [(ngModel)]="f.description"></textarea></label>
             <label class="check"><input type="checkbox" [(ngModel)]="f.active" /> Active (offered in new statements)</label>
           </div>
