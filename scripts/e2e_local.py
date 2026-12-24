@@ -255,6 +255,15 @@ s, _ = quote(AMIT, "Bad Phone", "Pune", 10, [], phone="98765-4321")
 check("phone with symbols refused", s == 400)
 s, _ = call("POST", "/quotations", AMIT, {"clientName": "Neg", "capacityKw": -5})
 check("negative capacity refused", s == 400)
+neg = lambda qty, price: {"clientName": "Neg item", "items": [{"equipment": "Panel", "qty": qty, "unitPrice": price}]}
+s, r = call("POST", "/quotations", AMIT, neg(-1, 100))
+check("negative item quantity refused, naming the item", s == 400 and "Quantity of \"Panel\"" in r["message"], (s, r))
+s, r = call("POST", "/quotations", AMIT, neg(1, -100))
+check("negative item unit price refused, naming the item", s == 400 and "Unit price of \"Panel\"" in r["message"], (s, r))
+s, _ = call("POST", "/quotations", AMIT, neg(-1, -100))
+check("two negatives that give a positive amount are refused too", s == 400)
+s, _ = call("PUT", f"/quotations/{q1['id']}", AMIT, {**q1, "items": [{**q1["items"][0], "unitPrice": -1}]})
+check("negative unit price refused when a quotation is edited", s == 400 and len(call("GET", f"/quotations/{q1['id']}", AMIT)[1]["items"]) == 2)
 s, stolen = call("POST", "/quotations", SNEHA, {"clientName": "Sneha photo test", "items": [{"equipment": "x", "qty": 1, "unitPrice": 1, "imageKey": "1/../" + panel}]})
 check("traversal image key not stored on a quotation", s == 200 and stolen["items"][0]["imageKey"] is None)
 call("DELETE", f"/quotations/{stolen['id']}", ADMIN)
@@ -430,6 +439,10 @@ s2, a = call("GET", "/admin/activity/audit", ADMIN, params={"module": "QUOTATION
 check("CSV export honours filters (rows = filtered count)", s == 200 and len(lines) - 1 == a["total"], (len(lines) - 1, a["total"]))
 s, ov = call("GET", "/admin/overview", ADMIN)
 check("overview counts users/roles/admins", s == 200 and ov["users"] == 8 and ov["activeUsers"] == 8 and ov["roles"] == 4 and ov["admins"] == 1, ov if s == 200 else s)
+
+s, zero = call("POST", "/quotations", AMIT, neg(1, 0))
+check("a zero price stays allowed", s == 200 and float(zero["total"]) == 0)
+call("DELETE", f"/quotations/{zero['id']}", ADMIN)
 
 # ---------------------------------------------------------------- 11b. Masters > Customers
 print("\n== Customers")
