@@ -34,6 +34,7 @@ export interface DocTemplate {
 export const STAGES = [
   { key: 'NEW', label: 'New enquiry' },
   { key: 'SITE_VISIT', label: 'Site visit / survey' },
+  { key: 'APPROVAL', label: 'Waiting for approval' },
   { key: 'QUOTED', label: 'Quotation sent' },
   { key: 'NEGOTIATION', label: 'Negotiation' },
   { key: 'ORDER', label: 'Order received' },
@@ -43,6 +44,16 @@ export const STAGES = [
   { key: 'LOST', label: 'Lost' },
 ] as const;
 export const stageOf = (k?: string | null) => STAGES.find(s => s.key === k) ?? STAGES[0];
+/** Won: the order is in (or the work is further along). */
+export const isWon = (k?: string | null) => k !== 'LOST' && STAGES.findIndex(s => s.key === k) >= STAGES.findIndex(s => s.key === 'ORDER');
+
+/** Approval step of a quotation (server: ApprovalStatus). Proforma and tax invoices have none. */
+export interface Approval { docType?: string; approvalStatus?: 'DRAFT' | 'PENDING' | 'SENT_BACK' | 'APPROVED' | null; sentAt?: string | null; }
+const APPROVAL = { DRAFT: ['Draft', ''], PENDING: ['Waiting for approval', 'warn'], SENT_BACK: ['Sent back', 'off'], APPROVED: ['Approved', 'ok'] };
+export const approvalLabel = (q: Approval) => !q.approvalStatus ? '' : q.sentAt ? 'Sent to customer' : APPROVAL[q.approvalStatus][0];
+export const approvalBadge = (q: Approval) => q.approvalStatus ? APPROVAL[q.approvalStatus][1] : '';
+/** The final PDF exists only for an approved quotation. */
+export const isUnapproved = (q: Approval) => (q.docType || 'QUOTATION') === 'QUOTATION' && q.approvalStatus !== 'APPROVED';
 export const SOURCES = ['Website', 'Phone call', 'Email', 'Referral', 'Repeat customer', 'Walk-in', 'Tender', 'Exhibition', 'Other'];
 
 export interface Enquiry {
@@ -60,7 +71,7 @@ export interface EnquiryEvent { id: number; kind: string; stage: string | null; 
 export interface EnquiryPhoto { id: number; imageKey: string; userName: string | null; at: string; }
 export interface EnquiryDetail {
   enquiry: Enquiry; customer: Customer | null; ownerName: string | null; stageLabel: string; events: EnquiryEvent[];
-  quotations: { id: number; docType: string; refNo: string; quoteDate: string; total: number }[];
+  quotations: ({ id: number; docType: string; refNo: string; quoteDate: string; total: number } & Approval)[];
   photos: EnquiryPhoto[];
   rentals: { id: number; refNo: string; status: string; statusLabel: string; gensetCode: string | null; startDate: string | null }[];
 }
@@ -71,15 +82,16 @@ export interface QSection {
   id?: number; position?: number; kind: string; title: string; content: string; style: string;
   visible: boolean; imageColumns: number; imageKeys: string[];
 }
-export interface Quote {
-  id?: number; docType?: string; sourceId?: number | null; poNo?: string; dueDate?: string | null; templateId?: number | null; pdfTitle?: string; showCover?: boolean; showLetter?: boolean;
+export interface Quote extends Approval {
+  readonly submittedAt?: string | null; readonly submittedByName?: string | null; readonly decidedAt?: string | null; readonly decidedByName?: string | null; readonly decisionNote?: string | null;
+  id?: number; sourceId?: number | null; poNo?: string; dueDate?: string | null; templateId?: number | null; pdfTitle?: string; showCover?: boolean; showLetter?: boolean;
   businessLine: string; enquiryId?: number | null; customerId?: number | null; refNo: string; quoteDate: string; clientName: string; clientAddress: string;
   contactPerson: string; phone: string; projectLocation: string; capacityKw: number; gstPercent: number;
   showItemPrices: boolean; sections: QSection[];
   coverImageKey: string; signatoryName: string; signatoryTitle: string; signatoryPhone: string; signatoryEmail: string;
   items: Item[];
 }
-export interface Summary { id: number; docType: string; sourceId?: number | null; businessLine: string; enquiryId?: number | null; customerId?: number | null; customerCode?: string | null; refNo: string; clientName: string; projectLocation: string; quoteDate: string; total: number; createdBy: string; rental?: boolean;
+export interface Summary extends Approval { submittedAt?: string | null; submittedByName?: string | null; id: number; docType: string; sourceId?: number | null; businessLine: string; enquiryId?: number | null; customerId?: number | null; customerCode?: string | null; refNo: string; clientName: string; projectLocation: string; quoteDate: string; total: number; createdBy: string; rental?: boolean;
   rentalBillId?: number | null; settled?: number | null; balance?: number | null; payStatus?: string | null; }
 export interface Section { id: number; sectionKey: string; businessLine?: string; title: string; content: string; }
 export interface Company {
@@ -260,7 +272,15 @@ export class Api {
   dashboard() { return this.http.get<DashStats>('/api/dashboard'); }
   list() { return this.http.get<Summary[]>('/api/quotations'); }
   get(id: number) { return this.http.get<Quote>(`/api/quotations/${id}`); }
-  save(q: Quote) { return q.id ? this.http.put<Quote>(`/api/quotations/${q.id}`, q) : this.http.post<Quote>('/api/quotations', q); }
+  /** submit: also sends it for approval (approved at once for someone who may approve). */
+  save(q: Quote, submit = false) {
+    const params: Record<string, string> = submit ? { submit: 'true' } : {};
+    return q.id ? this.http.put<Quote>(`/api/quotations/${q.id}`, q, { params }) : this.http.post<Quote>('/api/quotations', q, { params });
+  }
+  /** submittedAt is the version on the screen: the server refuses when a newer one was submitted meanwhile. */
+  approve(id: number, submittedAt?: string | null) { return this.http.post<Quote>(`/api/quotations/${id}/approve`, { submittedAt }); }
+  sendBack(id: number, reason: string, submittedAt?: string | null) { return this.http.post<Quote>(`/api/quotations/${id}/send-back`, { reason, submittedAt }); }
+  markSent(id: number) { return this.http.post<Quote>(`/api/quotations/${id}/sent`, {}); }
   remove(id: number) { return this.http.delete(`/api/quotations/${id}`); }
   convert(id: number, type: string) { return this.http.post<Quote>(`/api/quotations/${id}/convert`, {}, { params: { type } }); }
   clone(id: number) { return this.http.post<Quote>(`/api/quotations/${id}/clone`, {}); }
@@ -488,12 +508,15 @@ export class Api {
   }
 
   download(id: number, name: string) {
-    this.http.get(`/api/quotations/${id}/pdf`, { responseType: 'blob' }).subscribe(b => {
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(b);
-      a.download = `${(name || 'quotation').replace(/[^\w-]/g, '_')}.pdf`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    this.http.get(`/api/quotations/${id}/pdf`, { responseType: 'blob' }).subscribe({
+      next: b => {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(b);
+        a.download = `${(name || 'quotation').replace(/[^\w-]/g, '_')}.pdf`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      },
+      error: e => alert(e.status === 409 ? 'This quotation is not approved yet. The PDF can be downloaded after approval.' : 'The PDF could not be downloaded. Try again.'),
     });
   }
 }

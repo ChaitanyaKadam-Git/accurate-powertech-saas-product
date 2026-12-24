@@ -103,6 +103,7 @@ public class RentalController {
         if (in.quotationId() != null) {
             q = quotations.findByIdAndOwnerId(in.quotationId(), me.tenantId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Quotation not found"));
             if (!q.isRental()) throw bad(q.getRefNo() + " is not a rental quotation");
+            QuotationController.mustBeApproved(q);
             int allowed = q.getRentalQuantity() == null ? 1 : q.getRentalQuantity();
             long made = repo.findByTenantIdAndQuotationId(me.tenantId(), q.getId()).stream().filter(c -> c.statusValue() != RentalStatus.CANCELLED).count();
             if (made >= allowed) throw RentalService.conflict(q.getRefNo() + " quotes " + allowed + " genset(s) and already has " + made + " rental contract(s).");

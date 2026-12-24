@@ -2,7 +2,7 @@ import { Component, OnInit, inject } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { Api, Customer, Enquiry, EnquiryRow, EnquiryStats, LINES, SOURCES, STAGES, lineOf } from './api';
+import { Api, Customer, Enquiry, EnquiryRow, EnquiryStats, LINES, SOURCES, STAGES, isWon, lineOf } from './api';
 import { AuthService } from './auth';
 import { IconComponent } from './icon.component';
 import { SolarItemsComponent } from './solar-items.component';
@@ -135,8 +135,8 @@ export class EnquiriesComponent implements OnInit {
   f: Enquiry | null = null; formError = ''; busy = false;
 
   get openCount() { return this.rows.filter(e => this.open(e)).length; }
-  open(e: EnquiryRow) { return STAGES.findIndex(s => s.key === e.stage) < 4; }
-  won(e: EnquiryRow) { return e.stage !== 'LOST' && !this.open(e); }
+  open(e: EnquiryRow) { return e.stage !== 'LOST' && !isWon(e.stage); }
+  won(e: EnquiryRow) { return isWon(e.stage); }
   due(e: EnquiryRow) { return !!e.nextFollowUp && e.nextFollowUp <= today(); }
   get shown() {
     const q = this.q.trim().toLowerCase();

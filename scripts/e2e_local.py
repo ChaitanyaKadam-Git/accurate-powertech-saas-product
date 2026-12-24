@@ -153,6 +153,11 @@ s, _ = call("PUT", f"/admin/roles/{rid['Admin']}", ADMIN, {"name": "Boss", "righ
 check("built-in Admin role cannot be edited", s == 400)
 s, spare = call("POST", "/admin/roles", ADMIN, {"name": "Spare", "quotationScope": "OWN", "rights": ["QUOTATIONS:VIEW"]})
 
+def okay(qid):
+    """Approves a saved quotation the short way: the admin saves it with submit."""
+    r = call("PUT", f"/quotations/{qid}", ADMIN, call("GET", f"/quotations/{qid}", ADMIN)[1], params={"submit": "true"})
+    if r[0] != 200 or r[1]["approvalStatus"] != "APPROVED": print("  could not approve quotation", qid, r)
+
 # ---------------------------------------------------------------- 4. users (single)
 print("\n== Rights grid follows the menu")
 s, mods = call("GET", "/admin/modules", ADMIN)
@@ -285,6 +290,8 @@ s, gq = call("POST", "/quotations", AMIT, {"businessLine": "GENSET", "clientName
              "sections": call("GET", "/quotations/template", AMIT, params={"line": "GENSET"})[1],
              "items": [{"equipment": "KOEL iGreen 125 kVA DG set", "specification": "4R1040TAG2, CPCB IV+", "make": "Kirloskar", "uom": "Nos.", "qty": 1, "unitPrice": 1450000}]})
 check("genset quotation saved with its line", s == 200 and gq["businessLine"] == "GENSET" and abs(gq["total"] - 1711000) < 0.01, (s, gq.get("businessLine"), gq.get("total")))
+check("a draft cannot be downloaded (409)", call("GET", f"/quotations/{gq['id']}/pdf", AMIT, raw=True)[0] == 409)
+okay(gq["id"])
 s, lst = call("GET", "/quotations", AMIT)
 check("list carries the line", s == 200 and {x["businessLine"] for x in lst} == {"SOLAR", "GENSET"})
 s, pdf = call("GET", f"/quotations/{gq['id']}/pdf", AMIT, raw=True)
@@ -334,6 +341,7 @@ s, det = call("GET", f"/admin/users/{people['sneha@accuratepowertech.local']['id
 s, det = call("PUT", f"/admin/users/{people['sneha@accuratepowertech.local']['id']}/permissions", ADMIN, {"rights": [x for x in det["permissions"] if x != "PDF:DOWNLOAD"]})
 check("revoke PDF:DOWNLOAD from Sneha recorded as a revoke", s == 200 and det["revokes"] == ["PDF:DOWNLOAD"])
 check("Sneha cannot download after revoke", call("GET", f"/quotations/{q3['id']}/pdf", SNEHA, raw=True)[0] == 403)
+okay(q3["id"])
 s, pdf = call("GET", f"/quotations/{q3['id']}/pdf", PRIYA, raw=True)
 check("Manager downloads a real PDF", s == 200 and pdf[:4] == b"%PDF" and len(pdf) > 3000)
 s, _ = call("PUT", f"/admin/users/{people['sneha@accuratepowertech.local']['id']}/permissions", ADMIN, {"rights": ["USERS:VIEW"]})
@@ -632,8 +640,67 @@ call("DELETE", f"/quotations/{qp['id']}", ADMIN)
 check("enquiry rows carry the customer code", next(x for x in call("GET", "/enquiries", PRIYA)[1] if x["id"] == E1)["customerCode"] == cmetro["code"])
 
 s, d = call("GET", f"/enquiries/{E1}", AMIT)
-check("first statement moves the enquiry to 'Quotation sent'", d["enquiry"]["stage"] == "QUOTED" and d["quotations"][0]["id"] == qe["id"]
-      and any(x["kind"] == "QUOTATION" for x in d["events"]))
+check("a saved draft leaves the enquiry at its stage", d["enquiry"]["stage"] == "SITE_VISIT" and d["quotations"][0]["id"] == qe["id"]
+      and d["quotations"][0]["approvalStatus"] == "DRAFT" and any(x["kind"] == "QUOTATION" for x in d["events"]))
+# approval: draft -> submitted -> sent back -> submitted again -> approved -> sent
+QP = f"/quotations/{qe['id']}"
+stage = lambda: call("GET", f"/enquiries/{E1}", AMIT)[1]["enquiry"]["stage"]
+move = lambda token, to, **more: call("POST", f"/enquiries/{E1}/stage", token, {"stage": to, **more})
+check("new quotation is a draft", qe["approvalStatus"] == "DRAFT" and qe["submittedAt"] is None)
+check("approval cannot be skipped: quotation sent, negotiation and order refused (409)", [move(AMIT, x)[0] for x in ("QUOTED", "NEGOTIATION", "ORDER")] == [409] * 3 and stage() == "SITE_VISIT")
+check("'Waiting for approval' cannot be chosen by hand, not even by an admin", move(AMIT, "APPROVAL")[0] == 400 and move(ADMIN, "APPROVAL")[0] == 400)
+check("a draft cannot be marked as sent (409)", call("POST", QP + "/sent", AMIT)[0] == 409)
+check("a draft cannot be approved before it is submitted (409)", call("POST", QP + "/approve", ADMIN, {})[0] == 409)
+check("nothing to approve without an item (400)", call("POST", "/quotations", AMIT, {"clientName": "Empty"}, params={"submit": "true"})[0] == 400
+      and not any(x["clientName"] == "Empty" for x in call("GET", "/quotations", AMIT)[1]))
+s, qs = call("PUT", QP, AMIT, {**qe, "approvalStatus": "APPROVED", "decidedByName": "Amit", "sentAt": "2026-01-01T00:00:00Z"})
+check("approval fields sent with the form are ignored", s == 200 and qs["approvalStatus"] == "DRAFT" and qs["decidedByName"] is None and qs["sentAt"] is None, (s, qs))
+s, qs = call("PUT", QP, AMIT, qe, params={"submit": "true"})
+check("submitted: waiting for approval, enquiry moves there", s == 200 and qs["approvalStatus"] == "PENDING" and qs["submittedByName"] == "Amit Patil" and stage() == "APPROVAL", (s, qs))
+row = next(x for x in call("GET", "/quotations", ADMIN)[1] if x["id"] == qe["id"])
+check("list shows the approver who submitted it and when", row["approvalStatus"] == "PENDING" and row["submittedByName"] == "Amit Patil" and row["submittedAt"] == qs["submittedAt"], row)
+check("maker cannot approve or send back his own (403)", call("POST", QP + "/approve", AMIT, {})[0] == 403 and call("POST", QP + "/send-back", AMIT, {"reason": "x"})[0] == 403)
+check("a manager cannot approve until the right is given (403)", call("POST", QP + "/approve", PRIYA, {})[0] == 403)
+check("another company cannot approve it (404)", call("POST", QP + "/approve", OTHER_T, {})[0] == 404)
+check("waiting: no final PDF, preview opens", call("GET", QP + "/pdf", ADMIN, raw=True)[0] == 409 and call("GET", QP + "/pdf", AMIT, params={"inline": "true"}, raw=True)[0] == 200)
+check("sending back needs a reason (400)", call("POST", QP + "/send-back", ADMIN, {"reason": "  "})[0] == 400)
+s, qb = call("POST", QP + "/send-back", ADMIN, {"reason": "Price is too low", "submittedAt": qs["submittedAt"]})
+check("sent back with the reason", s == 200 and qb["approvalStatus"] == "SENT_BACK" and qb["decisionNote"] == "Price is too low" and qb["decidedByName"], (s, qb))
+check("a sent-back quotation cannot be approved before it is submitted again (409)", call("POST", QP + "/approve", ADMIN, {})[0] == 409)
+s, q5 = call("PUT", QP, AMIT, qe, params={"submit": "true"})
+check("submitted again with the same number", s == 200 and q5["approvalStatus"] == "PENDING" and q5["refNo"] == qe["refNo"] and q5["decisionNote"] is None)
+check("approving the older version is refused (409)", call("POST", QP + "/approve", ADMIN, {"submittedAt": qs["submittedAt"]})[0] == 409)
+s, qw = call("PUT", QP, AMIT, qe)
+check("changing a waiting quotation takes it back to draft", s == 200 and qw["approvalStatus"] == "DRAFT" and call("POST", QP + "/approve", ADMIN, {"submittedAt": q5["submittedAt"]})[0] == 409)
+s, q5 = call("PUT", QP, AMIT, qe, params={"submit": "true"})
+s, qa = call("POST", QP + "/approve", ADMIN, {"submittedAt": q5["submittedAt"]})
+check("admin approves", s == 200 and qa["approvalStatus"] == "APPROVED" and qa["decidedByName"] and qa["sentAt"] is None and stage() == "APPROVAL", (s, qa))
+check("approved: the maker can download the PDF", call("GET", QP + "/pdf", AMIT, raw=True)[1][:4] == b"%PDF")
+s, qx = call("PUT", QP, AMIT, qe)
+check("editing an approved quotation needs approval again", s == 200 and qx["approvalStatus"] == "DRAFT" and qx["decidedByName"] is None
+      and call("GET", QP + "/pdf", AMIT, raw=True)[0] == 409)
+s, dup = call("POST", QP + "/clone", AMIT)
+check("a duplicate starts as a draft", s == 200 and dup["approvalStatus"] == "DRAFT" and dup["submittedAt"] is None)
+call("DELETE", f"/quotations/{dup['id']}", ADMIN)
+grant_priya = f"/admin/users/{people['priya@accuratepowertech.local']['id']}/permissions"
+base = call("GET", grant_priya.rsplit("/", 1)[0], ADMIN)[1]["permissions"]
+check("managers do not get the approve right by themselves", "QUOTATIONS:APPROVE" not in base)
+call("PUT", QP, AMIT, qe, params={"submit": "true"})
+s, _ = call("PUT", grant_priya, ADMIN, {"rights": base + ["QUOTATIONS:APPROVE"]})
+s2, qa = call("POST", QP + "/approve", PRIYA, {})
+check("a manager given the approve right can approve", s == 200 and s2 == 200 and qa["decidedByName"] == "Priya Kulkarni", (s, s2, qa))
+call("PUT", grant_priya, ADMIN, {"rights": base})
+s, qa = call("POST", QP + "/sent", AMIT)
+check("marked as sent: the enquiry moves to 'Quotation sent'", s == 200 and qa["sentAt"] and stage() == "QUOTED", (s, qa))
+check("marking it twice keeps the first date", call("POST", QP + "/sent", AMIT)[1]["sentAt"] == qa["sentAt"])
+s, d = call("GET", f"/enquiries/{E1}", AMIT)
+check("timeline shows every approval step", [x["text"].split(" ", 1)[1] for x in reversed(d["events"]) if x["kind"] in ("APPROVAL", "SENT_BACK")] == ["sent for approval", "sent back: Price is too low",
+      "sent for approval again", "sent for approval again", "approved", "sent for approval again", "approved"], [x["text"] for x in d["events"]])
+s, a = call("GET", "/admin/activity/audit", ADMIN, params={"module": "QUOTATIONS", "q": qe["refNo"], "size": 200})
+check("approval steps are in the audit trail", {"SUBMIT", "SEND_BACK", "APPROVE", "SENT"} <= {x["action"] for x in a["items"]})
+s, own = call("POST", "/quotations", ADMIN, {"clientName": "Made by admin", "items": [{"equipment": "Panel", "qty": 1, "unitPrice": 10}]}, params={"submit": "true"})
+check("an admin's own quotation is approved at once", s == 200 and own["approvalStatus"] == "APPROVED" and own["decidedByName"] == own["submittedByName"], (s, own))
+call("DELETE", f"/quotations/{own['id']}", ADMIN)
 check("statement cannot be linked to an enquiry you cannot see", call("POST", "/quotations", AMIT, {"clientName": "x", "enquiryId": E2})[0] == 404)
 check("lost needs a reason", call("POST", f"/enquiries/{E2}/stage", PRIYA, {"stage": "LOST"})[0] == 400)
 s, d = call("POST", f"/enquiries/{E2}/stage", PRIYA, {"stage": "LOST", "lostReason": "Price higher than competitor"})
@@ -646,7 +713,7 @@ for st, field in (("DELIVERED", "deliveryDate"), ("INSTALLED", "installationDate
 wty = iso(td + _dt.timedelta(days=730)); amc = iso(td + _dt.timedelta(days=1825))
 s, d = call("POST", f"/enquiries/{E1}/stage", AMIT, {"stage": "COMMISSIONED", "warrantyUntil": wty, "amcUntil": amc})
 check("commissioned with warranty and AMC dates", s == 200 and d["enquiry"]["commissioningDate"] == iso(td) and d["enquiry"]["warrantyUntil"] == wty and d["enquiry"]["amcUntil"] == amc)
-check("timeline has every step", [x["stage"] for x in d["events"] if x["kind"] == "STAGE"] == ["COMMISSIONED", "INSTALLED", "DELIVERED", "ORDER", "QUOTED", "SITE_VISIT"])
+check("timeline has every step", [x["stage"] for x in d["events"] if x["kind"] == "STAGE"] == ["COMMISSIONED", "INSTALLED", "DELIVERED", "ORDER", "QUOTED", "APPROVAL", "SITE_VISIT"])
 s, stt = call("GET", "/enquiries/stats", PRIYA)
 check("pipeline stats", s == 200 and stt["byStage"]["COMMISSIONED"] == 1 and stt["byStage"]["LOST"] == 1 and stt["wonThisYear"] == 1
       and abs(stt["wonValueThisYear"] - 1475000) < 0.01 and stt["lostThisYear"] == 1, stt)
@@ -707,6 +774,8 @@ s, q = call("GET", f"/quotations/{qe['id']}", PRIYA)
 q["items"][0]["hsn"] = "8502"
 s, q = call("PUT", f"/quotations/{qe['id']}", PRIYA, q)
 check("HSN stored on an item", s == 200 and q["items"][0]["hsn"] == "8502")
+check("no proforma from a quotation that is not approved (409)", call("POST", f"/quotations/{qe['id']}/convert", PRIYA, params={"type": "PROFORMA"})[0] == 409)
+okay(qe["id"])
 s, pi = call("POST", f"/quotations/{qe['id']}/convert", PRIYA, params={"type": "PROFORMA"})
 check("proforma created from the quotation", s == 200 and pi["docType"] == "PROFORMA" and pi["refNo"] == f"PI/{td.year}/1" and pi["sourceId"] == qe["id"]
       and pi["customerId"] == cmetro["id"] and pi["enquiryId"] == E1 and pi["items"][0]["hsn"] == "8502" and abs(pi["total"] - qe["total"]) < 0.01, (s, pi if s != 200 else pi["refNo"]))
@@ -841,6 +910,7 @@ check("rental quotation cannot become an invoice (409)", call("POST", f"/quotati
 s, rcl = call("POST", f"/quotations/{rq['id']}/clone", PRIYA)
 check("duplicate keeps the rental terms", s == 200 and rcl["rental"] is True and rcl["rentBasis"] == "DAY" and float(rcl["rentAmount"]) == 4500 and rcl["rentalQuantity"] == 2)
 call("DELETE", f"/quotations/{rcl['id']}", ADMIN)
+okay(rq["id"])
 s, rpdf = call("GET", f"/quotations/{rq['id']}/pdf", PRIYA, raw=True)
 check("rental quotation PDF generated", s == 200 and rpdf[:4] == b"%PDF")
 s, off = call("PUT", f"/quotations/{rq['id']}", PRIYA, {**rq2, "rental": False})
@@ -850,6 +920,7 @@ s, old = call("GET", f"/quotations/{gq['id']}", ADMIN)
 check("sale genset quotation made earlier is not rental", s == 200 and old["rental"] is False and old["rentAmount"] is None)
 s, old2 = call("PUT", f"/quotations/{gq['id']}", ADMIN, old)
 check("sale quotation still saves with the same total", s == 200 and abs(old2["total"] - 1711000) < 0.01 and old2["rental"] is False)
+okay(gq["id"])
 s, opi = call("POST", f"/quotations/{gq['id']}/convert", ADMIN, params={"type": "PROFORMA"})
 check("sale quotation still converts to a proforma", s == 200 and opi["docType"] == "PROFORMA" and opi["rental"] is False)
 check("sale quotation still prints", call("GET", f"/quotations/{gq['id']}/pdf", ADMIN, raw=True)[1][:4] == b"%PDF")
@@ -931,6 +1002,7 @@ check("confirmed contract cannot be deleted (409)", call("DELETE", f"/rentals/{R
 check("draft and cancelled contracts can be deleted", call("DELETE", f"/rentals/{loser}", ADMIN)[0] == 200 and call("DELETE", f"/rentals/{winner}", ADMIN)[0] == 200
       and call("DELETE", f"/rentals/{R2}", ADMIN)[0] == 200)
 # from a rental quotation (2 gensets quoted)
+okay(rq["id"])      # it was edited after its approval above
 s, q1c = rent(ADMIN, {"quotationId": rq["id"], "startDate": iso(td)})
 check("contract from a rental quotation copies its terms", s == 200 and float(q1c["contract"]["rentAmount"]) == 85000 and q1c["contract"]["rentBasis"] == "MONTH"
       and float(q1c["contract"]["depositRequired"]) == 170000 and float(q1c["contract"]["hoursIncluded"]) == 300 and q1c["contract"]["customerId"] == cmetro["id"]
@@ -945,10 +1017,13 @@ call("DELETE", f"/rentals/{q3c['contract']['id']}", ADMIN); call("DELETE", f"/re
 check("contract from a sale quotation refused (400)", rent(ADMIN, {"quotationId": gq["id"]})[0] == 400)
 # a rental quotation whose client was typed by hand (no saved customer picked)
 s, qn = call("POST", "/quotations", ADMIN, {**rq_body, "customerId": None, "enquiryId": None, "clientName": "metro hospital"})
+check("no rental contract from a quotation that is not approved (409)", rent(ADMIN, {"quotationId": qn["id"]})[0] == 409)
+okay(qn["id"])
 s2, cn = rent(ADMIN, {"quotationId": qn["id"]})
 check("quotation without a picked customer: the saved customer of the same name is used", s == 200 and s2 == 200 and cn["contract"]["customerId"] == cmetro["id"], (s, s2, cn))
 if s2 == 200: call("DELETE", f"/rentals/{cn['contract']['id']}", ADMIN)
 s, qu = call("POST", "/quotations", ADMIN, {**rq_body, "customerId": None, "enquiryId": None, "clientName": "Nobody Saved Pvt Ltd"})
+okay(qu["id"])
 s2, cu = rent(ADMIN, {"quotationId": qu["id"]})
 check("quotation for a client that is not a saved customer: refused with what to do", s == 200 and s2 == 400 and "saved customer" in cu.get("message", ""), (s, s2, cu))
 s, ec = rent(ADMIN, {**rbase, "enquiryId": E1})
@@ -1856,6 +1931,7 @@ check("an invoice dated before the dues-from date shows no pay status in the lis
 cput(duesFromDate=iso(td - _dt.timedelta(days=400)))
 # a sale invoice without a due date ages from its invoice date
 s, nq = quote(ADMIN, "Late Payer Ltd", "Bhosari", 5, [("Panel", "540W", "Waaree", 1, 10000, None)])
+okay(nq["id"])
 s, nInv = call("POST", f"/quotations/{nq['id']}/convert", ADMIN, params={"type": "INVOICE"})
 body = call("GET", f"/quotations/{nInv['id']}", ADMIN)[1]
 body.update({"quoteDate": iso(td - _dt.timedelta(days=40)), "dueDate": None})

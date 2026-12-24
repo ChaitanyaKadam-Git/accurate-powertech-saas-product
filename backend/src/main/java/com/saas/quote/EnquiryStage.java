@@ -4,6 +4,7 @@ package com.saas.quote;
 public enum EnquiryStage {
     NEW("New enquiry"),
     SITE_VISIT("Site visit / survey"),
+    APPROVAL("Waiting for approval"),
     QUOTED("Quotation sent"),
     NEGOTIATION("Negotiation"),
     ORDER("Order received"),

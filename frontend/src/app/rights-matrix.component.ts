@@ -1,7 +1,7 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { ModuleInfo } from './api';
 
-const RIGHTS = ['VIEW', 'CREATE', 'EDIT', 'DELETE', 'DOWNLOAD', 'SEND'];
+const RIGHTS = ['VIEW', 'CREATE', 'EDIT', 'DELETE', 'DOWNLOAD', 'SEND', 'APPROVE'];
 
 /**
  * Module x right grid. Used for roles (plain checkboxes) and for one person

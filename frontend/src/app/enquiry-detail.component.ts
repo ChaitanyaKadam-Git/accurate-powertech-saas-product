@@ -2,13 +2,13 @@ import { Component, OnInit, inject } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { Api, Enquiry, EnquiryDetail, EnquiryPhoto, LINES, SOURCES, STAGES, docTypeOf, lineOf, stageOf } from './api';
+import { Api, Enquiry, EnquiryDetail, EnquiryPhoto, LINES, SOURCES, STAGES, approvalBadge, approvalLabel, docTypeOf, isWon, lineOf, stageOf } from './api';
 import { AuthService } from './auth';
 import { IconComponent } from './icon.component';
 import { SolarItemsComponent } from './solar-items.component';
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-const KIND: Record<string, string> = { CREATED: 'Created', STAGE: 'Stage', CALL: 'Call', VISIT: 'Visit', NOTE: 'Note', QUOTATION: 'Statement' };
+const KIND: Record<string, string> = { CREATED: 'Created', STAGE: 'Stage', CALL: 'Call', VISIT: 'Visit', NOTE: 'Note', QUOTATION: 'Statement', APPROVAL: 'Approval', SENT_BACK: 'Approval' };
 
 /** One enquiry: where it is in the customer flow, its details and dates, its statements and its timeline. */
 @Component({
@@ -39,13 +39,14 @@ const KIND: Record<string, string> = { CREATED: 'Created', STAGE: 'Stage', CALL:
             </li>
           }
         </ol>
+        @if (pendingStep; as s) { <p class="notice"><a [routerLink]="['/quote', s.id]">{{ s.refNo }}</a> {{ s.text }}</p> }
         @if (d.enquiry.stage === 'LOST') { <p class="error">Lost on {{ d.enquiry.stageDate | date: 'dd MMM yyyy' }}: {{ d.enquiry.lostReason }}</p> }
         @if (canEdit) {
           <div class="row" style="margin-top:10px; justify-content:flex-start">
             <label>Move to stage
               <select #mv (change)="mv.value && openMove(mv.value); mv.value = ''">
                 <option value="">Choose a stage</option>
-                @for (s of stages; track s.key) { @if (s.key !== d.enquiry.stage) { <option [value]="s.key">{{ s.label }}</option> } }
+                @for (s of stages; track s.key) { @if (s.key !== d.enquiry.stage && s.key !== 'APPROVAL') { <option [value]="s.key">{{ s.label }}</option> } }
               </select>
             </label>
           </div>
@@ -80,7 +81,7 @@ const KIND: Record<string, string> = { CREATED: 'Created', STAGE: 'Stage', CALL:
           <div class="card-h"><div><h3>Documents ({{ d.quotations.length }})</h3><p>Quotations, proforma invoices and tax invoices for this enquiry.</p></div></div>
           @for (q of d.quotations; track q.id) {
             <div class="list-row">
-              <a [routerLink]="['/quote', q.id]"><b>{{ q.refNo }}</b></a><span class="badge">{{ typeLabel(q.docType) }}</span><span class="muted small">{{ q.quoteDate | date: 'dd MMM yyyy' }}</span><b>&#8377;{{ q.total | number: '1.0-0' }}</b>
+              <a [routerLink]="['/quote', q.id]"><b>{{ q.refNo }}</b></a><span class="badge">{{ typeLabel(q.docType) }}</span>@if (approvalLabel(q); as a) { <span class="badge" [class]="approvalBadge(q)">{{ a }}</span> }<span class="muted small">{{ q.quoteDate | date: 'dd MMM yyyy' }}</span><b>&#8377;{{ q.total | number: '1.0-0' }}</b>
             </div>
           }
           @if (!d.quotations.length) { <p class="muted">No statement yet. "New statement" fills in this customer and links it here.</p> }
@@ -240,8 +241,19 @@ export class EnquiryDetailComponent implements OnInit {
 
   get canEdit() { return this.auth.can('ENQUIRIES', 'EDIT'); }
   get pos() { return this.d ? (this.d.enquiry.stage === 'LOST' ? -1 : this.flow.findIndex(s => s.key === this.d!.enquiry.stage)) : 0; }
-  get next() { const p = this.pos; return p >= 0 && p < this.flow.length - 1 ? this.flow[p + 1] : null; }
-  get won() { return !!this.d && this.d.enquiry.stage !== 'LOST' && this.pos >= 4; }
+  /** The next stage, as a button. The approval and "Quotation sent" stages are reached from the quotation itself, so they get none. */
+  get next() { const p = this.pos, n = p >= 0 && p < this.flow.length - 1 ? this.flow[p + 1] : null; return n?.key === 'APPROVAL' || n?.key === 'QUOTED' ? null : n; }
+  /** While the enquiry waits for approval: which quotation needs what. */
+  get pendingStep() {
+    if (this.d?.enquiry.stage !== 'APPROVAL') return null;
+    const q = ['APPROVED', 'SENT_BACK', 'PENDING', 'DRAFT'].map(st => this.d!.quotations.find(x => x.docType === 'QUOTATION' && x.approvalStatus === st)).find(Boolean);
+    if (!q) return null;
+    const text = { APPROVED: 'is approved. Open it, send it to the customer and mark it as sent.', SENT_BACK: 'was sent back. Open it to see the reason and correct it.',
+      PENDING: 'is waiting for approval.', DRAFT: 'is a draft. Open it and send it for approval.' }[q.approvalStatus!];
+    return { id: q.id, refNo: q.refNo, text };
+  }
+  get won() { return !!this.d && isWon(this.d.enquiry.stage); }
+  approvalLabel = approvalLabel; approvalBadge = approvalBadge;
   get followUpDue() { return !!this.d?.enquiry.nextFollowUp && this.d.enquiry.nextFollowUp <= today(); }
   get contactLine() { const c = this.d?.customer; return [c?.contactPerson, c?.phone].filter(Boolean).join(' · '); }
   typeLabel(k: string) { return docTypeOf(k).label; }

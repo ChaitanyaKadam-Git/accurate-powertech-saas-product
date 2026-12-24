@@ -86,7 +86,7 @@ class QuotationPdfRendererTest {
     }
 
     private void check(Quotation q, String file) throws Exception {
-        byte[] pdf = renderer().build(q, company());
+        byte[] pdf = renderer().build(q, company(), false);
         Path out = Path.of("target", file);
         Files.createDirectories(out.getParent());
         Files.write(out, pdf);
@@ -97,12 +97,19 @@ class QuotationPdfRendererTest {
     @Test void gensetQuotation() throws Exception { check(quote("GENSET", "62.5", "18"), "sample-quotation-genset.pdf"); }
 
     /** All the text of the PDF, pages joined, runs of white space collapsed. */
-    private String text(Quotation q) throws Exception {
-        PdfReader reader = new PdfReader(renderer().build(q, company()));
+    private String text(Quotation q) throws Exception { return text(q, false); }
+
+    private String text(Quotation q, boolean draft) throws Exception {
+        PdfReader reader = new PdfReader(renderer().build(q, company(), draft));
         PdfTextExtractor ex = new PdfTextExtractor(reader);
         StringBuilder sb = new StringBuilder();
         for (int i = 1; i <= reader.getNumberOfPages(); i++) sb.append(ex.getTextFromPage(i)).append(' ');
         return sb.toString().replaceAll("\\s+", " ");
+    }
+
+    @Test void onlyAnUnapprovedQuotationCarriesTheDraftMark() throws Exception {
+        assertTrue(text(quote("SOLAR", "30", "8.9"), true).contains("DRAFT"), "draft mark");
+        assertFalse(text(quote("SOLAR", "30", "8.9"), false).contains("DRAFT"), "no mark on the final PDF");
     }
 
     private Quotation rental() {
