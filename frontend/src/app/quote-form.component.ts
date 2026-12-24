@@ -238,8 +238,10 @@ const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() 
                   <td><input formControlName="make" /></td>
                   <td><input class="s" formControlName="hsn" maxlength="8" /></td>
                   <td><input class="s" formControlName="uom" /></td>
-                  <td><input class="s" type="number" formControlName="qty" /></td>
-                  <td><input class="m" type="number" formControlName="unitPrice" /></td>
+                  <td><input class="s" type="number" min="0" formControlName="qty" (keydown)="blockSign($event)" />
+                    @if (!rentalBillId && g.get('qty')?.invalid) { <span class="error small">Cannot be negative.</span> }</td>
+                  <td><input class="m" type="number" min="0" formControlName="unitPrice" (keydown)="blockSign($event)" />
+                    @if (!rentalBillId && g.get('unitPrice')?.invalid) { <span class="error small">Cannot be negative.</span> }</td>
                   <td class="r">{{ g.value.qty * g.value.unitPrice | number: '1.2-2' }}</td>
                   <td>
                     @if (g.value.imageKey && previews[g.value.imageKey]) { <img [src]="previews[g.value.imageKey]" width="48" alt="Item photo" /> }
@@ -454,8 +456,8 @@ export class QuoteFormComponent implements OnInit {
       make: [i.make ?? ''],
       hsn: [i.hsn ?? ''],
       uom: [i.uom ?? 'Nos.'],
-      qty: [i.qty ?? 1],
-      unitPrice: [i.unitPrice ?? 0],
+      qty: [i.qty ?? 1, Validators.min(0)],
+      unitPrice: [i.unitPrice ?? 0, Validators.min(0)],
       imageKey: [i.imageKey ?? (null as string | null)],
     });
   }
@@ -652,6 +654,12 @@ export class QuoteFormComponent implements OnInit {
     });
   }
 
+  /** What is wrong with the first item whose quantity or unit price is below zero; empty when all are fine. */
+  private get negativeItem() {
+    const g = this.items.controls.find(c => c.get('qty')?.invalid || c.get('unitPrice')?.invalid);
+    return g ? `${g.get('qty')?.invalid ? 'Quantity' : 'Unit price'} of "${g.value.equipment}" cannot be negative.` : '';
+  }
+
   loadPreview(key: string) { this.api.image(key).subscribe(b => (this.previews[key] = URL.createObjectURL(b))); }
 
   save(downloadPdf: boolean) {
@@ -659,7 +667,7 @@ export class QuoteFormComponent implements OnInit {
     for (let i = this.items.length - 1; i >= 0; i--) {   // drop blank rows
       if (!this.items.at(i).value.equipment?.trim()) this.items.removeAt(i);
     }
-    if (this.form.invalid) { this.form.markAllAsTouched(); this.error = this.form.controls.phone.invalid ? 'Phone must be digits only, up to 10 digits.' : this.form.controls.capacityKw.invalid ? 'Capacity cannot be negative.' : this.form.controls.gstPercent.invalid ? 'GST cannot be negative.' : 'Enter the client name.'; return; }
+    if (this.form.invalid) { this.form.markAllAsTouched(); this.error = this.form.controls.phone.invalid ? 'Phone must be digits only, up to 10 digits.' : this.form.controls.capacityKw.invalid ? 'Capacity cannot be negative.' : this.form.controls.gstPercent.invalid ? 'GST cannot be negative.' : this.negativeItem || 'Enter the client name.'; return; }
     const raw: any = this.form.getRawValue();
     raw.rental = !!raw.rental && this.canBeRental;
     for (const k of ['rentAmount', 'rentalPeriod', 'hoursIncluded', 'extraHourRate', 'depositAmount', 'rentalQuantity']) if (raw[k] === '' || !raw.rental) raw[k] = null;

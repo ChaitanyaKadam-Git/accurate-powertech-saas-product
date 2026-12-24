@@ -76,7 +76,7 @@ export class QuoteListComponent implements OnInit {
       && (!q || [r.refNo, r.customerCode, r.clientName, r.projectLocation].some(v => (v || '').toLowerCase().includes(q))));
   }
 
-  copy(id: number) { this.api.clone(id).subscribe(q => this.router.navigate(['/quote', q.id])); }
+  copy(id: number) { this.api.clone(id).subscribe({ next: q => this.router.navigate(['/quote', q.id]), error: e => alert(e.error?.message || 'Could not duplicate the statement') }); }
   del(id: number) {
     if (confirm('Delete this statement? This cannot be undone.')) this.api.remove(id).subscribe({ next: () => this.load(), error: e => alert(e.error?.message || 'Could not delete the statement') });
   }

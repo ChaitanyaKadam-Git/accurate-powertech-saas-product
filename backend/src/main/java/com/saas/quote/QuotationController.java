@@ -136,6 +136,7 @@ public class QuotationController {
     public Quotation clone(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
         Quotation src = own(id, me);
         notRentInvoice(src);
+        validateItems(src);     // a statement saved before this rule may still hold a negative price: it is not copied into a new one
         Quotation c = new Quotation();
         c.setOwnerId(me.tenantId());
         c.setCreatedBy(me.userId());
@@ -251,7 +252,7 @@ public class QuotationController {
         if (repo.findIdsByRefNo(uid, ref).stream().anyMatch(x -> !x.equals(id)))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "The number " + ref + " is already used by another document. Leave the field empty to get the next free number.");
     }
-    /** Phone: digits only, at most 10. Capacity and GST cannot be negative. */
+    /** Phone: digits only, at most 10. Capacity, GST, item quantities and item prices cannot be negative. */
     private static void validate(Quotation in) {
         String ph = in.getPhone();
         if (ph != null && !ph.isBlank() && !ph.matches("\\d{1,10}"))
@@ -260,10 +261,19 @@ public class QuotationController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Capacity cannot be negative");
         if (in.getGstPercent() != null && in.getGstPercent().signum() < 0)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "GST cannot be negative");
-        for (QuoteItem i : in.getItems() == null ? List.<QuoteItem>of() : in.getItems())
-            if (i.getQty() != null && i.getQty().signum() < 0)
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Quantity cannot be negative");   // a negative unit price stays allowed: discount lines
+        validateItems(in);
         if (in.isRental()) validateRental(in);
+    }
+
+    /** Quantity and unit price of an item cannot be negative, so its amount (qty x unit price) cannot be either. */
+    private static void validateItems(Quotation in) {
+        for (QuoteItem i : in.getItems() == null ? List.<QuoteItem>of() : in.getItems()) {
+            String item = blank(i.getEquipment()) ? "an item" : "\"" + i.getEquipment().trim() + "\"";
+            if (i.getQty() != null && i.getQty().signum() < 0)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Quantity of " + item + " cannot be negative");
+            if (i.getUnitPrice() != null && i.getUnitPrice().signum() < 0)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unit price of " + item + " cannot be negative");
+        }
     }
 
     static final Set<String> RENT_BASES = Set.of("MONTH", "DAY"), FUEL_BY = Set.of("CUSTOMER", "OWNER");
