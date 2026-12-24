@@ -11,6 +11,7 @@ import com.lowagie.text.Phrase;
 import com.lowagie.text.Rectangle;
 import com.lowagie.text.pdf.ColumnText;
 import com.lowagie.text.pdf.PdfContentByte;
+import com.lowagie.text.pdf.PdfGState;
 import com.lowagie.text.pdf.PdfPCell;
 import com.lowagie.text.pdf.PdfPCellEvent;
 import com.lowagie.text.pdf.PdfPTable;
@@ -76,12 +77,13 @@ public class QuotationPdfRenderer {
     // entry point
     // ---------------------------------------------------------------------------------------------------------------
 
-    public byte[] build(Quotation q, AppUser u) {
+    /** draft: prints a "DRAFT" mark across every page, for a quotation that is not approved yet. */
+    public byte[] build(Quotation q, AppUser u, boolean draft) {
         try {
             List<Chapter> chapters = chapters(q);
             Map<Integer, Integer> first = new HashMap<>();
-            render(q, u, chapters, null, first);                       // pass 1: find the chapter pages
-            return render(q, u, chapters, first, new HashMap<>());     // pass 2: print them
+            render(q, u, draft, chapters, null, first);                       // pass 1: find the chapter pages
+            return render(q, u, draft, chapters, first, new HashMap<>());     // pass 2: print them
         } catch (Exception e) {
             throw new IllegalStateException("PDF generation failed", e);
         }
@@ -140,11 +142,11 @@ public class QuotationPdfRenderer {
         return -1;
     }
 
-    private byte[] render(Quotation q, AppUser u, List<Chapter> chapters, Map<Integer, Integer> known, Map<Integer, Integer> collect) throws Exception {
+    private byte[] render(Quotation q, AppUser u, boolean draft, List<Chapter> chapters, Map<Integer, Integer> known, Map<Integer, Integer> collect) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         Document d = new Document(PageSize.A4, LM, LM, 84, 52);
         PdfWriter w = PdfWriter.getInstance(d, out);
-        Decor decor = new Decor(u, q, loadImage(u.getLogoKey()));
+        Decor decor = new Decor(u, q, loadImage(u.getLogoKey()), draft);
         w.setPageEvent(decor);
         d.open();
 
@@ -213,10 +215,12 @@ public class QuotationPdfRenderer {
 
     private static final class Decor extends PdfPageEventHelper {
         boolean suppress;
+        private final boolean draft;
         private final Image logo;
         private final String company, address, ref, tag;
 
-        Decor(AppUser u, Quotation q, Image logo) {
+        Decor(AppUser u, Quotation q, Image logo, boolean draft) {
+            this.draft = draft;
             this.logo = logo;
             this.company = s(u.getCompanyName());
             this.address = s(u.getAddress());
@@ -229,6 +233,7 @@ public class QuotationPdfRenderer {
 
         @Override
         public void onEndPage(PdfWriter w, Document d) {
+            if (draft) draftMark(w);
             if (suppress) return;
             PdfContentByte cb = w.getDirectContent();
             cb.saveState();
@@ -253,6 +258,16 @@ public class QuotationPdfRenderer {
             ColumnText.showTextAligned(cb, Element.ALIGN_LEFT, new Phrase(address, body(7.5f, GREY)), LM, 19.5f, 0);
             cb.setColorFill(GREEN); cb.roundRectangle(PAGE_W - LM - 25.5f, 14.5f, 25.5f, 17.5f, 4.5f); cb.fill();
             ColumnText.showTextAligned(cb, Element.ALIGN_CENTER, new Phrase(String.valueOf(w.getPageNumber()), bodyB(8.5f, WHITE)), PAGE_W - LM - 12.75f, 19.5f, 0);
+            cb.restoreState();
+        }
+
+        private static void draftMark(PdfWriter w) {
+            PdfContentByte cb = w.getDirectContent();
+            PdfGState faint = new PdfGState();
+            faint.setFillOpacity(0.18f);
+            cb.saveState();
+            cb.setGState(faint);
+            ColumnText.showTextAligned(cb, Element.ALIGN_CENTER, new Phrase("DRAFT", popB(150, GREY)), PAGE_W / 2, PAGE_H / 2 - 50, 52);
             cb.restoreState();
         }
     }

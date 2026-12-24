@@ -146,7 +146,8 @@ a.badge { text-decoration:none; color:var(--primary); }
 .timeline li { display:flex; gap:12px; align-items:flex-start; padding:10px 0; border-bottom:1px solid var(--line); }
 .timeline li .badge { min-width:78px; text-align:center; }
 .timeline li.k-stage .badge { color:var(--primary); border-color:rgba(37,99,235,.35); }
-.timeline li.k-quotation .badge { color:var(--ok); border-color:rgba(21,128,61,.35); }
+.timeline li.k-quotation .badge, .timeline li.k-approval .badge { color:var(--ok); border-color:rgba(21,128,61,.35); }
+.timeline li.k-sent_back .badge { color:#b45309; border-color:rgba(245,158,11,.45); }
 .flowbar { display:flex; gap:8px; overflow-x:auto; }
 .flowstep { flex:1; min-width:92px; display:flex; flex-direction:column; align-items:center; gap:2px; padding:10px 6px; border-radius:12px; background:var(--bg); border:1px solid var(--line); text-decoration:none; color:var(--ink); text-align:center; }
 .flowstep b { font-size:20px; color:var(--primary); } .flowstep small { color:var(--muted); font-size:11px; }
@@ -274,6 +275,8 @@ details summary { cursor:pointer; font-weight:600; }
 .toolbar > * { margin:0; } .toolbar label { min-width:150px; } .toolbar input, .toolbar select { height:40px; }
 button.ghost, .btn.ghost { background:var(--bg); color:var(--ink); border:1px solid var(--line); }
 button.warn { background:#d97706; }
+button.approve { background:var(--ok); }
+button.ghost.danger { color:var(--danger); border-color:rgba(220,38,38,.35); }
 .modal-bg { position:fixed; inset:0; background:rgba(2,6,23,.55); z-index:100; display:grid; grid-template-columns:minmax(0, 1fr); place-items:start center; overflow:auto; padding:40px 14px; }
 .modal { background:var(--surface); border:1px solid var(--line); border-radius:18px; box-shadow:var(--shadow); padding:24px; width:100%; max-width:640px; min-width:0; justify-self:center; }
 .modal.lg { max-width:980px; }
@@ -337,6 +340,8 @@ td.stack-actions a, td.stack-actions button { display:flex; width:100%; margin:0
 .timeline li { background:var(--bg); border:1px solid var(--line); border-left:3px solid var(--line); border-radius:12px; padding:11px 14px; margin:0 0 8px; }
 .timeline li.k-stage { border-left-color:var(--primary); }
 .timeline li.k-quotation { border-left-color:var(--ok); }
+.timeline li.k-approval { border-left-color:var(--ok); }
+.timeline li.k-sent_back { border-left-color:#f59e0b; }
 .timeline li.k-call, .timeline li.k-visit { border-left-color:#f59e0b; }
 
 /* section headings inside cards get breathing room */

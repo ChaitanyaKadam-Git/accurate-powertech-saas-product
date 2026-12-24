@@ -14,7 +14,7 @@ public enum AppModule {
     ACTIVITY("Activity log", "Administration", true, true, Right.VIEW, Right.DOWNLOAD),
     // Workspace
     ENQUIRIES("Enquiries", "Workspace", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE),
-    QUOTATIONS("Statements", "Workspace", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE),
+    QUOTATIONS("Statements", "Workspace", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE, Right.APPROVE),
     PDF("Statement PDF", "Workspace", false, true, Right.VIEW, Right.DOWNLOAD),
     REVISIONS("Revision history", "Workspace", false, false, Right.VIEW, Right.DOWNLOAD),
     RENTALS("Rental contracts", "Workspace", false, true, Right.VIEW, Right.CREATE, Right.EDIT, Right.DELETE),

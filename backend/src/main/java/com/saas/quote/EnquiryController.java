@@ -43,7 +43,7 @@ public class EnquiryController {
     record Row(Long id, String refNo, String businessLine, Long customerId, String customerCode, String customerName, String city, String title,
                BigDecimal capacity, String source, Long ownerId, String ownerName, String stage, String stageLabel, LocalDate stageDate,
                BigDecimal expectedValue, LocalDate nextFollowUp, BigDecimal orderValue, long quotationCount, Instant updatedAt) {}
-    record QuoteRef(Long id, String docType, String refNo, LocalDate quoteDate, BigDecimal total) {}
+    record QuoteRef(Long id, String docType, String refNo, LocalDate quoteDate, BigDecimal total, ApprovalStatus approvalStatus, Instant sentAt) {}
     record RentalRef(Long id, String refNo, String status, String statusLabel, String gensetCode, LocalDate startDate) {}
     record Detail(Enquiry enquiry, Customer customer, String ownerName, String stageLabel, List<EnquiryEvent> events, List<QuoteRef> quotations,
                   List<EnquiryPhoto> photos, List<RentalRef> rentals) {}
@@ -94,7 +94,7 @@ public class EnquiryController {
         Customer c = customers.findByIdAndTenantId(e.getCustomerId(), me.tenantId()).orElse(null);
         List<QuoteRef> q = quotations.findByOwnerIdAndEnquiryIdOrderByIdDesc(me.tenantId(), e.getId()).stream()
                 .filter(x -> me.seesAllQuotations() || Objects.equals(x.getCreatedBy(), me.userId()))   // "own only" also applies here
-                .map(x -> new QuoteRef(x.getId(), x.getDocType(), x.getRefNo(), x.getQuoteDate(), x.getTotal())).toList();
+                .map(x -> new QuoteRef(x.getId(), x.getDocType(), x.getRefNo(), x.getQuoteDate(), x.getTotal(), x.getApprovalStatus(), x.getSentAt())).toList();
         return new Detail(e, c, names(me).get(e.getOwnerId()), stage(e).label, events.findByEnquiryIdOrderByIdDesc(e.getId()), q,
                 photos.findByEnquiryIdOrderByIdAsc(e.getId()), rentalsOf(e, me));
     }
@@ -142,6 +142,7 @@ public class EnquiryController {
         LocalDate date = in.date() == null ? LocalDate.now() : in.date();
         if (date.isAfter(LocalDate.now())) throw bad("The date of a stage cannot be in the future");
         EnquiryStage from = stage(e);
+        noSkippedApproval(e, from, to, me);
         StringBuilder text = new StringBuilder(from.label + " -> " + to.label);
         switch (to) {
             case LOST -> {
@@ -175,6 +176,19 @@ public class EnquiryController {
         event(e, me, "STAGE", to.name(), date, text.toString());
         audit.log(me, AppModule.ENQUIRIES, "EDIT", "Enquiry", e.getId(), e.getRefNo() + ": " + text);
         return get(me, e.getId());
+    }
+
+    /**
+     * "Waiting for approval" is reached only by sending a quotation for approval, and an enquiry goes past it only with an
+     * approved quotation. A person who may approve can still move it, e.g. for an order that came without a quotation.
+     */
+    private void noSkippedApproval(Enquiry e, EnquiryStage from, EnquiryStage to, AuthUser me) {
+        if (to == EnquiryStage.APPROVAL) throw bad("Open the quotation and send it for approval. The enquiry then moves to \"" + to.label + "\" by itself.");
+        boolean quoted = to != EnquiryStage.LOST && to.ordinal() >= EnquiryStage.QUOTED.ordinal();
+        boolean before = from == EnquiryStage.LOST || from.ordinal() < EnquiryStage.QUOTED.ordinal();
+        if (!quoted || !before || me.can(AppModule.QUOTATIONS, Right.APPROVE)) return;
+        if (quotations.findByOwnerIdAndEnquiryIdOrderByIdDesc(me.tenantId(), e.getId()).stream().noneMatch(q -> q.getApprovalStatus() == ApprovalStatus.APPROVED))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This enquiry has no approved quotation yet. A quotation must be approved before the enquiry can move to \"" + to.label + "\".");
     }
 
     /** A call, visit or note on the timeline; can also set the next follow-up date. */
@@ -236,13 +250,25 @@ public class EnquiryController {
     }
 
     // ------------------------------------------------------------------ used by the statement form
-    /** Links a new statement to its enquiry: timeline entry, and an enquiry still before "Quotation sent" moves there. */
+    /** Timeline entry for a new statement. The enquiry stays at its stage until the quotation is sent for approval. */
     public void statementCreated(AuthUser me, Long enquiryId, Quotation q) {
         Enquiry e = find(enquiryId, me);
         event(e, me, "QUOTATION", null, LocalDate.now(), "Statement " + q.getRefNo() + " created, total Rs. " + q.getTotal().setScale(2, java.math.RoundingMode.HALF_UP).toPlainString());
-        if (stage(e).ordinal() < EnquiryStage.QUOTED.ordinal()) {
-            event(e, me, "STAGE", EnquiryStage.QUOTED.name(), LocalDate.now(), stage(e).label + " -> " + EnquiryStage.QUOTED.label + " (statement " + q.getRefNo() + ")");
-            e.setStage(EnquiryStage.QUOTED.name());
+        e.setUpdatedAt(Instant.now());
+    }
+
+    /**
+     * Timeline entry for an approval step of a quotation. An enquiry still before stage "to" moves there (null: it stays).
+     * Not limited to enquiries this person may see: the step belongs to the quotation, which they may.
+     */
+    public void approvalEvent(AuthUser me, Quotation q, String kind, String text, EnquiryStage to) {
+        if (q.getEnquiryId() == null) return;
+        Enquiry e = repo.findByIdAndTenantId(q.getEnquiryId(), me.tenantId()).orElse(null);
+        if (e == null) return;
+        event(e, me, kind, null, LocalDate.now(), text);
+        if (to != null && stage(e).ordinal() < to.ordinal()) {
+            event(e, me, "STAGE", to.name(), LocalDate.now(), stage(e).label + " -> " + to.label + " (" + q.getRefNo() + ")");
+            e.setStage(to.name());
             e.setStageDate(LocalDate.now());
         }
         e.setUpdatedAt(Instant.now());

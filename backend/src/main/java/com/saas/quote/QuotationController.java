@@ -10,7 +10,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,7 +35,9 @@ public class QuotationController {
     private final InvoicePaymentService payments;
 
     record Summary(Long id, String docType, Long sourceId, String businessLine, Long enquiryId, Long customerId, String customerCode, String refNo, String clientName, String projectLocation, LocalDate quoteDate, BigDecimal total, String createdBy, boolean rental, Long rentalBillId,
-                   BigDecimal settled, BigDecimal balance, String payStatus) {}
+                   BigDecimal settled, BigDecimal balance, String payStatus, ApprovalStatus approvalStatus, Instant submittedAt, String submittedByName, Instant sentAt) {}
+    /** submittedAt: the submission the approver has on the screen; a newer one must be read first. */
+    record Decision(Instant submittedAt, String reason) {}
 
     /** Quotations this person may see: everything in the company, or only their own, depending on the role. */
     @GetMapping @Requires(module = AppModule.QUOTATIONS, right = Right.VIEW)
@@ -50,7 +54,8 @@ public class QuotationController {
                 .map(q -> new Summary(q.getId(), q.getDocType(), q.getSourceId(), q.getBusinessLine(), q.getEnquiryId(), q.getCustomerId(), codes.get(q.getCustomerId()), q.getRefNo(), q.getClientName(), q.getProjectLocation(), q.getQuoteDate(), q.getTotal(),
                         q.getCreatedBy() == null ? "" : names.getOrDefault(q.getCreatedBy(), ""), q.isRental(), q.getRentalBillId(),
                         money.containsKey(q.getId()) ? money.get(q.getId()).settled() : null, money.containsKey(q.getId()) ? money.get(q.getId()).balance() : null,
-                        money.containsKey(q.getId()) ? money.get(q.getId()).status() : null))
+                        money.containsKey(q.getId()) ? money.get(q.getId()).status() : null,
+                        q.getApprovalStatus(), q.getSubmittedAt(), q.getSubmittedByName(), q.getSentAt()))
                 .toList();
     }
 
@@ -93,8 +98,9 @@ public class QuotationController {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Rs. " + settledBefore.toPlainString() + " is already settled on this invoice. Its total cannot be less.");
     }
 
+    /** ?submit=true also sends the quotation for approval, in the same step. Without it the quotation is a draft. */
     @PostMapping @Requires(module = AppModule.QUOTATIONS, right = Right.CREATE)
-    public Quotation create(@AuthenticationPrincipal AuthUser me, @RequestBody Quotation in) {
+    public Quotation create(@AuthenticationPrincipal AuthUser me, @RequestBody Quotation in, @RequestParam(defaultValue = "false") boolean submit) {
         Long tid = me.tenantId();
         validate(in);
         assertRefFree(tid, in.getRefNo(), null);
@@ -106,14 +112,17 @@ public class QuotationController {
         q.setCustomerId(customerFor(in, q, me));
         if (q.getSections().isEmpty()) fillDefaults(q, tid);
         if (blank(q.getRefNo())) q.setRefNo(nextRef(tid, DocType.of(q.getDocType())));
+        toDraft(q);
         Quotation saved = repo.save(q);
         if (saved.getEnquiryId() != null) enquiries.statementCreated(me, saved.getEnquiryId(), saved);
         audit.log(me, AppModule.QUOTATIONS, "CREATE", "Quotation", saved.getId(), saved.getRefNo() + " for " + saved.getClientName());
+        if (submit) submit(saved, me, false);
         return saved;
     }
 
+    /** A saved change always needs approval again, whatever the status was. ?submit=true sends it for approval in the same step. */
     @PutMapping("/{id}") @Requires(module = AppModule.QUOTATIONS, right = Right.EDIT)
-    public Quotation update(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody Quotation in) {
+    public Quotation update(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody Quotation in, @RequestParam(defaultValue = "false") boolean submit) {
         validate(in);
         repo.lockByIdAndOwnerId(id, me.tenantId());      // a payment being recorded at this moment waits, and is seen below
         Quotation q = own(id, me);
@@ -127,8 +136,11 @@ public class QuotationController {
         q.setCustomerId(customerFor(in, q, me));
         if (blank(q.getRefNo())) q.setRefNo(blank(ref) ? nextRef(me.tenantId(), DocType.of(q.getDocType())) : ref);   // an empty field never wipes the number
         settledGuard(q, settledBefore);
+        boolean again = q.getSubmittedAt() != null;
+        toDraft(q);
         Quotation saved = repo.save(q);
         audit.log(me, AppModule.QUOTATIONS, "EDIT", "Quotation", saved.getId(), saved.getRefNo() + " for " + saved.getClientName());
+        if (submit) submit(saved, me, again);
         return withMoney(saved);
     }
 
@@ -145,6 +157,7 @@ public class QuotationController {
         c.setCustomerId(src.getCustomerId());
         c.setRefNo(nextRef(me.tenantId(), DocType.of(c.getDocType())));
         c.setQuoteDate(LocalDate.now());
+        toDraft(c);
         Quotation saved = repo.save(c);
         audit.log(me, AppModule.QUOTATIONS, "CREATE", "Quotation", saved.getId(), "Duplicated from " + src.getRefNo());
         return saved;
@@ -162,6 +175,7 @@ public class QuotationController {
         DocType to = DocType.of(type);
         if (to == DocType.QUOTATION) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose proforma or invoice");
         if (DocType.of(src.getDocType()) == DocType.INVOICE) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A tax invoice cannot be converted again");
+        mustBeApproved(src);
         Quotation c = new Quotation();
         c.setOwnerId(me.tenantId());
         c.setCreatedBy(me.userId());
@@ -205,6 +219,7 @@ public class QuotationController {
         if (!inline && !me.can(AppModule.PDF, Right.DOWNLOAD))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You do not have permission to download (" + AppModule.PDF.label + ")");
         Quotation q = own(id, me);
+        if (!inline) mustBeApproved(q);      // the preview of an unapproved quotation carries a DRAFT mark instead
         String name = (blank(q.getRefNo()) ? "quotation" : q.getRefNo()).replaceAll("[^A-Za-z0-9_-]", "_");
         if (!inline) audit.log(me, AppModule.PDF, "DOWNLOAD", "Quotation", q.getId(), q.getRefNo());
         return ResponseEntity.ok()
@@ -212,6 +227,87 @@ public class QuotationController {
                 .contentType(MediaType.APPLICATION_PDF)
                 .body(pdf.build(q, me.tenantId()));
     }
+
+    // ------------------------------------------------------------------ approval
+    /** Approves a quotation that is waiting. It can then be downloaded and sent to the customer. */
+    @PostMapping("/{id}/approve") @Requires(module = AppModule.QUOTATIONS, right = Right.APPROVE)
+    public Quotation approve(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody(required = false) Decision in) {
+        Quotation q = waiting(id, me, in);
+        approved(q, me);
+        return q;
+    }
+
+    /** Returns a waiting quotation to the person who made it, with the reason. */
+    @PostMapping("/{id}/send-back") @Requires(module = AppModule.QUOTATIONS, right = Right.APPROVE)
+    public Quotation sendBack(@AuthenticationPrincipal AuthUser me, @PathVariable Long id, @RequestBody Decision in) {
+        if (blank(in.reason())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Enter the reason for sending it back");
+        String reason = in.reason().trim();
+        if (reason.length() > 1000) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The reason can have at most 1000 characters");
+        Quotation q = waiting(id, me, in);
+        q.setApprovalStatus(ApprovalStatus.SENT_BACK);
+        q.setDecidedAt(now()); q.setDecidedByName(me.name()); q.setDecisionNote(reason);
+        audit.log(me, AppModule.QUOTATIONS, "SEND_BACK", "Quotation", q.getId(), q.getRefNo() + ": " + reason);
+        enquiries.approvalEvent(me, q, "SENT_BACK", q.getRefNo() + " sent back: " + reason, null);
+        return q;
+    }
+
+    /** Records that the approved quotation went to the customer: its enquiry moves to "Quotation sent". */
+    @PostMapping("/{id}/sent") @Requires(module = AppModule.QUOTATIONS, right = Right.EDIT)
+    public Quotation markSent(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
+        repo.lockByIdAndOwnerId(id, me.tenantId());
+        Quotation q = own(id, me);
+        if (DocType.of(q.getDocType()) != DocType.QUOTATION) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Only a quotation is marked as sent");
+        mustBeApproved(q);
+        if (q.getSentAt() != null) return q;
+        q.setSentAt(now());
+        audit.log(me, AppModule.QUOTATIONS, "SENT", "Quotation", q.getId(), q.getRefNo() + " sent to " + q.getClientName());
+        enquiries.approvalEvent(me, q, "QUOTATION", q.getRefNo() + " sent to the customer", EnquiryStage.QUOTED);
+        return q;
+    }
+
+    /** Sends a saved quotation for approval. Someone who may approve needs nobody else: theirs is approved at once. */
+    private void submit(Quotation q, AuthUser me, boolean again) {
+        if (DocType.of(q.getDocType()) != DocType.QUOTATION) return;
+        if (blank(q.getClientName())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Enter the client name before sending it for approval");
+        if (q.getItems().isEmpty() && !q.isRental()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Add at least one item before sending it for approval");
+        q.setSubmittedAt(now()); q.setSubmittedByName(me.name());
+        if (me.can(AppModule.QUOTATIONS, Right.APPROVE)) { approved(q, me); return; }
+        q.setApprovalStatus(ApprovalStatus.PENDING);
+        String text = q.getRefNo() + " sent for approval" + (again ? " again" : "");
+        audit.log(me, AppModule.QUOTATIONS, "SUBMIT", "Quotation", q.getId(), text);
+        enquiries.approvalEvent(me, q, "APPROVAL", text, EnquiryStage.APPROVAL);
+    }
+
+    private void approved(Quotation q, AuthUser me) {
+        q.setApprovalStatus(ApprovalStatus.APPROVED);
+        q.setDecidedAt(now()); q.setDecidedByName(me.name()); q.setDecisionNote(null);
+        audit.log(me, AppModule.QUOTATIONS, "APPROVE", "Quotation", q.getId(), q.getRefNo() + " approved");
+        enquiries.approvalEvent(me, q, "APPROVAL", q.getRefNo() + " approved", EnquiryStage.APPROVAL);
+    }
+
+    /** A new or changed quotation starts at DRAFT: the old decision was about the old content. Submitted-at stays, to know it is not the first time. */
+    private static void toDraft(Quotation q) {
+        q.setApprovalStatus(DocType.of(q.getDocType()) == DocType.QUOTATION ? ApprovalStatus.DRAFT : null);
+        q.setDecidedAt(null); q.setDecidedByName(null); q.setDecisionNote(null); q.setSentAt(null);
+    }
+
+    /** The quotation an approver decides on: it must still be waiting, and be the submission they looked at. */
+    private Quotation waiting(Long id, AuthUser me, Decision in) {
+        repo.lockByIdAndOwnerId(id, me.tenantId());      // the maker saving a change at this moment waits, or is seen below
+        Quotation q = own(id, me);
+        if (q.getApprovalStatus() != ApprovalStatus.PENDING)
+            throw new ResponseStatusException(HttpStatus.CONFLICT, q.getRefNo() + " is not waiting for approval. Open it again to see its status.");
+        if (in != null && in.submittedAt() != null && !in.submittedAt().equals(q.getSubmittedAt()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, q.getRefNo() + " was changed after you opened it. Open it again and check the new version.");
+        return q;
+    }
+
+    static void mustBeApproved(Quotation q) {
+        if (q.unapproved()) throw new ResponseStatusException(HttpStatus.CONFLICT, q.getRefNo() + " is not approved yet. It must be approved first.");
+    }
+
+    /** Whole milliseconds, so the time read back from the database or the screen is exactly the same. */
+    private static Instant now() { return Instant.now().truncatedTo(ChronoUnit.MILLIS); }
 
     /** Loads a statement of this company. People limited to their own quotations get a 404 for anyone else's. */
     private Quotation own(Long id, AuthUser me) {

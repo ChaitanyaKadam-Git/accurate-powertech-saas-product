@@ -4,7 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { ActivityFilter, Api, AuditRow, ModuleInfo, SessionRow, UserDto } from './api';
 import { IconComponent } from './icon.component';
 
-const ACTIONS = ['CREATE', 'EDIT', 'DELETE', 'DOWNLOAD', 'SEND', 'ACTIVATE', 'DEACTIVATE', 'RESET_PASSWORD', 'PERMISSIONS', 'IMPORT', 'PASSWORD_CHANGE', 'LOGIN_FAILED'];
+const ACTIONS = ['CREATE', 'EDIT', 'DELETE', 'DOWNLOAD', 'SEND', 'SUBMIT', 'APPROVE', 'SEND_BACK', 'SENT', 'ACTIVATE', 'DEACTIVATE', 'RESET_PASSWORD', 'PERMISSIONS', 'IMPORT', 'PASSWORD_CHANGE', 'LOGIN_FAILED'];
 
 @Component({
     imports: [FormsModule, DatePipe, IconComponent],

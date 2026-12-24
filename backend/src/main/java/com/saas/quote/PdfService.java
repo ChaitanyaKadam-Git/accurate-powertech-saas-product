@@ -57,7 +57,7 @@ public class PdfService {
         try {
             AppUser u = users.findById(uid).orElseThrow();
             if (DocType.of(q.getDocType()) != DocType.QUOTATION) return invoice(q, u);
-            return quotation.build(q, u);   // new design: see QuotationPdfRenderer
+            return quotation.build(q, u, q.unapproved());   // new design: see QuotationPdfRenderer
         } catch (Exception e) {
             throw new IllegalStateException("PDF generation failed", e);
         }

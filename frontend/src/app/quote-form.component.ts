@@ -1,8 +1,9 @@
 import { Component, inject, OnInit } from '@angular/core';
-import { DecimalPipe } from '@angular/common';
+import { DatePipe, DecimalPipe } from '@angular/common';
 import { FormArray, FormBuilder, FormControl, FormGroup, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { Api, CatalogEntry, Customer, DocTemplate, INVOICES_ENABLED, Item, LINES, Part, Product, QSection, Summary, docTypeOf, lineOf } from './api';
+import { Observable } from 'rxjs';
+import { Api, CatalogEntry, Customer, DocTemplate, INVOICES_ENABLED, Item, LINES, Part, Product, QSection, Quote, Summary, approvalBadge, approvalLabel, docTypeOf, isUnapproved, lineOf } from './api';
 import { AuthService } from './auth';
 import { ImagePickerComponent } from './image-picker.component';
 import { InvoicePaymentsComponent } from './invoice-payments.component';
@@ -11,23 +12,51 @@ import { InvoicePaymentsComponent } from './invoice-payments.component';
 const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 @Component({
-    imports: [ReactiveFormsModule, FormsModule, DecimalPipe, ImagePickerComponent, RouterLink, InvoicePaymentsComponent],
+    imports: [ReactiveFormsModule, FormsModule, DatePipe, DecimalPipe, ImagePickerComponent, RouterLink, InvoicePaymentsComponent],
     template: `
     <div class="page-h">
       <div><h1>{{ id ? (form.value.refNo || docLabel) : 'New statement' }} <span class="badge">{{ docLabel }}</span> <span class="badge">{{ line.label }}</span>
+        @if (saved && approvalLabel(saved)) { <span class="badge" [class]="approvalBadge(saved)">{{ approvalLabel(saved) }}</span> }
         @if (enquiryRef) { <a class="badge" [routerLink]="['/enquiries', form.value.enquiryId]">For {{ enquiryRef }}</a> }
         @if (customerCode) { <a class="code" [routerLink]="['/customers', form.value.customerId]">{{ customerCode }}</a> }</h1>
         <p class="muted">{{ id ? (form.value.clientName || '') : 'Client details, PDF sections and items for a new proposal.' }}</p></div>
       @if (id && form.value.rental && auth.can('RENTALS', 'CREATE')) {
-        <div><button type="button" [disabled]="form.dirty" [title]="form.dirty ? 'Save the quotation first' : ''" (click)="createRental()">Create rental contract</button></div>
+        <div><button type="button" [disabled]="form.dirty || !approved" [title]="!approved ? 'The quotation must be approved first' : form.dirty ? 'Save the quotation first' : ''" (click)="createRental()">Create rental contract</button></div>
       }
-      @if (invoicesOn && id && auth.can('QUOTATIONS', 'CREATE') && form.value.docType !== 'INVOICE' && !form.value.rental) {
+      @if (invoicesOn && id && auth.can('QUOTATIONS', 'CREATE') && form.value.docType !== 'INVOICE' && !form.value.rental && !(saved && isUnapproved(saved))) {
         <div>
           @if (form.value.docType === 'QUOTATION') { <button type="button" class="ghost" (click)="convert('PROFORMA')">Create proforma</button> }
           <button type="button" (click)="convert('INVOICE')">Create tax invoice</button>
         </div>
       }
     </div>
+
+    @if (needsApproval && saved; as q) {
+      @switch (q.approvalStatus) {
+        @case ('SENT_BACK') {
+          <div class="notice"><b>Sent back by {{ q.decidedByName }}, {{ q.decidedAt | date: 'dd MMM, h:mm a' }}</b><div style="white-space:pre-line">{{ q.decisionNote }}</div></div>
+        }
+        @case ('PENDING') {
+          <p class="notice"><b>Waiting for approval.</b> Sent by {{ q.submittedByName }}, {{ q.submittedAt | date: 'dd MMM, h:mm a' }}.
+            @if (!canApprove) { If you change it now, you have to send it for approval again. }
+            @else if (deciding) { <button type="button" class="link" (click)="decision.scrollIntoView({ behavior: 'smooth' })">Go to your decision</button> }</p>
+        }
+        @case ('APPROVED') {
+          <div class="card">
+            <div class="card-h"><div><h3>Send to customer</h3>
+              <p>{{ q.decidedByName ? 'Approved by ' + q.decidedByName + ', ' + (q.decidedAt | date: 'dd MMM, h:mm a') : 'Made before the approval step was added, so it needs no approval' }}{{ q.sentAt ? '. Marked as sent, ' + (q.sentAt | date: 'dd MMM, h:mm a') : '' }}.</p></div></div>
+            @if (changed) { <p class="hint">You changed this quotation. Save it below, or reload the page to drop the changes.</p> }
+            @else {
+              @if (auth.can('PDF', 'DOWNLOAD')) { <button type="button" (click)="api.download(id!, q.refNo)">Download PDF</button> }
+              @if (!q.sentAt && auth.can('QUOTATIONS', 'EDIT')) { <button type="button" class="ghost" [disabled]="busy" (click)="markSent()">Mark as sent</button>
+                <p class="hint">Send the PDF to the customer, then click "Mark as sent".{{ q.enquiryId ? ' The enquiry then moves to "Quotation sent".' : '' }}</p> }
+            }
+          </div>
+        }
+      }
+      @if (auth.can('PDF', 'VIEW')) { <p><button type="button" class="ghost" [disabled]="changed" (click)="api.preview(id!)">Preview PDF{{ isUnapproved(q) ? ' (DRAFT mark)' : '' }}</button></p> }
+      @if (stepError && !deciding) { <p class="error">{{ stepError }}</p> }
+    }
 
     @if (rentalError) { <p class="error">{{ rentalError }}</p> }
     @if (rentalBillId) {
@@ -263,11 +292,29 @@ const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() 
       @if (error) { <p class="error">{{ error }}</p> }
       @if (rentalBillId) {
         @if (auth.can('PDF', 'DOWNLOAD')) { <button type="button" (click)="api.download(id!, form.value.refNo || 'invoice')">Download PDF</button> }
+      } @else if (canSave && needsApproval) {
+        @if (settled && !changed) {
+          @if (approved) { <p class="hint">If you edit this quotation, it will need approval again.</p> }
+        } @else {
+          <button type="submit" class="ghost" [disabled]="busy">Save as draft</button>
+          <button type="button" [disabled]="busy" (click)="save(false, true)">{{ canApprove ? 'Save and approve' : saved?.submittedAt ? 'Save and send for approval again' : 'Save and send for approval' }}</button>
+          <p class="hint">{{ canApprove ? 'A draft cannot be sent to the customer yet.' : 'The PDF can be downloaded and sent to the customer after approval.' }}</p>
+        }
       } @else if (canSave) {
-        <button type="submit">Save</button>
-        @if (auth.can('PDF', 'DOWNLOAD')) { <button type="button" (click)="save(true)">Save and download PDF</button> }
+        <button type="submit" [disabled]="busy">Save</button>
+        @if (auth.can('PDF', 'DOWNLOAD')) { <button type="button" [disabled]="busy" (click)="save(true)">Save and download PDF</button> }
       } @else { <p class="hint">You have view-only access to this statement.</p> }
     </form>
+    <div #decision></div>
+    @if (deciding) {
+      <div class="card">
+        <h3>Your decision</h3>
+        <label>Reason (needed only when sending back)<textarea rows="3" maxlength="1000" [(ngModel)]="reason" placeholder="Example: Price is too low, please check the inverter cost"></textarea></label>
+        <button type="button" class="approve" [disabled]="busy" (click)="approve()">Approve</button>
+        <button type="button" class="ghost danger" [disabled]="busy" (click)="sendBack()">Send back</button>
+        @if (stepError) { <p class="error">{{ stepError }}</p> }
+      </div>
+    }
     @if (id && form.value.docType === 'INVOICE' && payTracked && auth.can('BILLING', 'VIEW')) { <invoice-payments [invoiceId]="id" /> }
   `
 })
@@ -329,6 +376,36 @@ export class QuoteFormComponent implements OnInit {
     sections: this.fb.array<any>([]),
   });
 
+  // approval
+  approvalLabel = approvalLabel; approvalBadge = approvalBadge; isUnapproved = isUnapproved;
+  /** The document as last read from the server; its approval fields are shown, never edited. */
+  saved: Quote | null = null;
+  private snapshot = '';
+  reason = ''; stepError = ''; busy = false;
+  get needsApproval() { return this.form.value.docType === 'QUOTATION'; }
+  get canApprove() { return this.auth.can('QUOTATIONS', 'APPROVE'); }
+  get approved() { return !!this.saved && !isUnapproved(this.saved); }
+  /** The approver has an unchanged, waiting quotation on the screen. */
+  get deciding() { return this.canApprove && this.saved?.approvalStatus === 'PENDING' && !this.changed; }
+  /** Submitted or approved: there is nothing to save until something is changed. */
+  get settled() { return this.saved?.approvalStatus === 'PENDING' || this.saved?.approvalStatus === 'APPROVED'; }
+  /** Compares values: adding or removing an item does not mark the form dirty. */
+  get changed() { return !!this.id && this.snapshot !== JSON.stringify(this.form.getRawValue()); }
+
+  approve() { this.step(this.api.approve(this.id!, this.saved?.submittedAt)); }
+  sendBack() {
+    if (!this.reason.trim()) { this.stepError = 'Enter the reason for sending it back.'; return; }
+    this.step(this.api.sendBack(this.id!, this.reason, this.saved?.submittedAt));
+  }
+  markSent() { this.step(this.api.markSent(this.id!)); }
+  private step(call: Observable<Quote>) {
+    this.busy = true; this.stepError = '';
+    call.subscribe({
+      next: q => { this.busy = false; this.saved = q; this.reason = ''; window.scrollTo({ top: 0 }); },
+      error: e => { this.busy = false; this.stepError = e.error?.message || 'That did not work. Try again.'; },
+    });
+  }
+
   get canSave() { return this.id ? this.auth.can('QUOTATIONS', 'EDIT') : this.auth.can('QUOTATIONS', 'CREATE'); }
   get items() { return this.form.controls.items as FormArray; }
   get sections() { return this.form.controls.sections as FormArray; }
@@ -365,6 +442,8 @@ export class QuoteFormComponent implements OnInit {
       if (q.enquiryId) this.api.enquiry(q.enquiryId).subscribe({ next: d => (this.enquiryRef = d.enquiry.refNo ?? ''), error: () => (this.enquiryRef = '') });
       items.forEach(i => { this.items.push(this.newItem(i)); if (i.imageKey) this.loadPreview(i.imageKey); });
       this.setSections(sections);
+      this.saved = q;
+      this.snapshot = JSON.stringify(this.form.getRawValue());
     }, error: () => {
       // not found, or outside what this user may see: an empty form here would look like a new statement
       alert('This statement cannot be opened. It may have been deleted, or it belongs to another user.');
@@ -662,7 +741,9 @@ export class QuoteFormComponent implements OnInit {
 
   loadPreview(key: string) { this.api.image(key).subscribe(b => (this.previews[key] = URL.createObjectURL(b))); }
 
-  save(downloadPdf: boolean) {
+  /** submit: also sends the quotation for approval, or approves it at once for someone who may approve. */
+  save(downloadPdf: boolean, submit = false) {
+    if (this.busy || (this.needsApproval && this.settled && !this.changed)) return;   // Enter in a field must not turn an approved quotation back into a draft
     this.error = '';
     for (let i = this.items.length - 1; i >= 0; i--) {   // drop blank rows
       if (!this.items.at(i).value.equipment?.trim()) this.items.removeAt(i);
@@ -672,10 +753,16 @@ export class QuoteFormComponent implements OnInit {
     raw.rental = !!raw.rental && this.canBeRental;
     for (const k of ['rentAmount', 'rentalPeriod', 'hoursIncluded', 'extraHourRate', 'depositAmount', 'rentalQuantity']) if (raw[k] === '' || !raw.rental) raw[k] = null;
     if (raw.rental && !(Number(raw.rentAmount) > 0)) { this.error = 'Enter the rent amount for the rental quotation.'; return; }
+    if (submit && !raw.items.length && !raw.rental) { this.error = 'Add at least one item before sending it for approval.'; return; }
     const body: any = { ...raw, sections: raw.sections.map((x: any, n: number) => ({ ...x, position: n })), id: this.id };
-    this.api.save(body).subscribe({
-      next: q => { if (downloadPdf) this.api.download(q.id!, q.refNo); this.router.navigate(q.enquiryId ? ['/enquiries', q.enquiryId] : ['/statements']); },
-      error: e => (this.error = (e.status === 403 || e.status === 400) && e.error?.message ? e.error.message : 'The statement could not be saved. Try again.'),
+    this.busy = true;
+    this.api.save(body, submit).subscribe({
+      next: q => {
+        if (downloadPdf) this.api.download(q.id!, q.refNo);
+        if (submit && q.approvalStatus === 'APPROVED') this.router.navigate(['/quote', q.id]).then(() => location.reload());   // next step: download and send it
+        else this.router.navigate(q.enquiryId ? ['/enquiries', q.enquiryId] : ['/statements']);
+      },
+      error: e => { this.busy = false; this.error = [400, 403, 409].includes(e.status) && e.error?.message ? e.error.message : 'The statement could not be saved. Try again.'; },
     });
   }
 }

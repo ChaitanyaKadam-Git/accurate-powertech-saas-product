@@ -1,7 +1,7 @@
 import { Component, OnInit, inject } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { RouterLink } from '@angular/router';
-import { Api, BillingTiles, EnquiryStats, STAGES, Summary } from './api';
+import { Api, BillingTiles, EnquiryStats, STAGES, Summary, approvalBadge, approvalLabel, isUnapproved } from './api';
 import { AuthService } from './auth';
 import { BrandService } from './brand';
 import { IconComponent } from './icon.component';
@@ -17,6 +17,31 @@ import { IconComponent } from './icon.component';
       </div>
       @if (auth.can('QUOTATIONS', 'CREATE')) { <a class="btn big" routerLink="/quote/new"><app-icon name="plus" [size]="18" /> New statement</a> }
     </div>
+    @if (waiting.length) {
+      <div class="card">
+        <div class="card-h"><div><h3>Quotations waiting for approval ({{ waiting.length }})</h3><p>Check each one, then approve it or send it back.</p></div></div>
+        <div class="scroll"><table>
+          <thead><tr><th>Ref</th><th>Client</th><th>Submitted by</th><th>Submitted</th><th class="r">Total (incl. GST)</th><th></th></tr></thead>
+          <tbody>
+            @for (r of waiting; track r.id) {
+              <tr>
+                <td><a [routerLink]="['/quote', r.id]">{{ r.refNo }}</a></td><td><b>{{ r.clientName }}</b></td><td>{{ r.submittedByName }}</td>
+                <td>{{ r.submittedAt | date: 'dd MMM, h:mm a' }}</td><td class="r"><b>&#8377;{{ r.total | number: '1.2-2' }}</b></td>
+                <td class="actions"><a class="btn ghost" [routerLink]="['/quote', r.id]">Review</a></td>
+              </tr>
+            }
+          </tbody>
+        </table></div>
+      </div>
+    }
+    @if (sentBack.length) {
+      <div class="card">
+        <div class="card-h"><div><h3>Quotations sent back ({{ sentBack.length }})</h3><p>Open each one to see the reason, correct it and send it for approval again.</p></div></div>
+        @for (r of sentBack; track r.id) {
+          <div class="list-row"><a [routerLink]="['/quote', r.id]"><b>{{ r.refNo }}</b> {{ r.clientName }}</a><span class="badge off">Sent back</span></div>
+        }
+      </div>
+    }
     @if (flow) {
       <div class="card">
         <div class="card-h"><div><h3>Customer flow</h3><p>Open enquiries by stage and follow-ups that are due.</p></div><a routerLink="/enquiries">Open enquiries</a></div>
@@ -61,13 +86,13 @@ import { IconComponent } from './icon.component';
       @if (recent.length === 0) { <p class="muted">No statements yet. Click "New statement" to create your first one.</p> }
       @else {
         <div class="scroll"><table>
-          <thead><tr><th>Ref</th><th>Client</th><th>Location</th><th>Date</th><th class="r">Total</th><th></th></tr></thead>
+          <thead><tr><th>Ref</th><th>Client</th><th>Location</th><th>Date</th><th>Status</th><th class="r">Total</th><th></th></tr></thead>
           <tbody>
             @for (r of recent; track r.id) {
               <tr>
                 <td>{{ r.refNo }}</td><td>{{ r.clientName }}</td><td>{{ r.projectLocation }}</td>
-                <td>{{ r.quoteDate | date: 'dd MMM yyyy' }}</td><td class="r">&#8377;{{ r.total | number: '1.2-2' }}</td>
-                <td class="actions"><a [routerLink]="['/quote', r.id]">Edit</a>@if (auth.can('PDF', 'DOWNLOAD')) { <button class="link" (click)="api.download(r.id, r.refNo)">PDF</button> }</td>
+                <td>{{ r.quoteDate | date: 'dd MMM yyyy' }}</td><td>@if (approvalLabel(r); as a) { <span class="badge" [class]="approvalBadge(r)">{{ a }}</span> } @else { - }</td><td class="r">&#8377;{{ r.total | number: '1.2-2' }}</td>
+                <td class="actions"><a [routerLink]="['/quote', r.id]">Edit</a>@if (auth.can('PDF', 'DOWNLOAD') && !isUnapproved(r)) { <button class="link" (click)="api.download(r.id, r.refNo)">PDF</button> }</td>
               </tr>
             }
           </tbody>
@@ -85,6 +110,7 @@ export class DashboardComponent implements OnInit {
   flow: EnquiryStats | null = null;
   billing: BillingTiles | null = null;
   stages = STAGES;
+  approvalLabel = approvalLabel; approvalBadge = approvalBadge; isUnapproved = isUnapproved;
   today = new Date();
 
   ngOnInit() {
@@ -97,5 +123,8 @@ export class DashboardComponent implements OnInit {
   get total() { return this.rows.reduce((s, r) => s + (r.total || 0), 0); }
   get avg() { return this.rows.length ? this.total / this.rows.length : 0; }
   get thisMonth() { const d = new Date(), m = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; return this.rows.filter(r => (r.quoteDate || '').startsWith(m)).length; }
+  /** For people who may approve. The others see what came back to them. */
+  get waiting() { return this.auth.can('QUOTATIONS', 'APPROVE') ? this.rows.filter(r => r.approvalStatus === 'PENDING') : []; }
+  get sentBack() { return this.auth.can('QUOTATIONS', 'EDIT') && !this.auth.can('QUOTATIONS', 'APPROVE') ? this.rows.filter(r => r.approvalStatus === 'SENT_BACK') : []; }
   get recent() { return this.rows.slice(0, 6); }
 }

@@ -1,11 +1,13 @@
 package com.saas.quote;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -58,6 +60,12 @@ public class Quotation {
     @Column(columnDefinition = "TEXT") private String inclusions;
     @Column(columnDefinition = "TEXT") private String exclusions;
 
+    // approval, set by the server only: a value sent with the form is ignored
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY) @Enumerated(EnumType.STRING) @Column(length = 20) private ApprovalStatus approvalStatus;   // empty on proforma and tax invoices
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY) private Instant submittedAt, decidedAt, sentAt;
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY) private String submittedByName, decidedByName;
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY) @Column(length = 1000) private String decisionNote;     // why it was sent back
+
     @OneToMany(mappedBy = "quotation", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("sno ASC")
     private List<QuoteItem> items = new ArrayList<>();
@@ -79,4 +87,7 @@ public class Quotation {
         return getSubtotal().multiply(p).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
     }
     public BigDecimal getTotal() { return getSubtotal().add(getGstAmount()); }
+
+    /** A quotation nobody has approved yet: it must not reach the customer. Invoices never need approval. */
+    public boolean unapproved() { return DocType.of(docType) == DocType.QUOTATION && approvalStatus != ApprovalStatus.APPROVED; }
 }
