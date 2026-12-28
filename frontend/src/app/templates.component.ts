@@ -72,7 +72,7 @@ const STYLES = [
         <fieldset class="plain" [disabled]="!editable">
           <div class="row" style="justify-content:flex-start; gap:12px; margin-bottom:12px">
             <div [hidden]="types.length < 2"><span class="lbl">Document type</span><div class="seg">@for (t of types; track t.key) { <button type="button" [class.on]="f.docType === t.key" (click)="f.docType = t.key">{{ t.label }}</button> }</div></div>
-            <div><span class="lbl">Business line</span><div class="seg">@for (l of lines; track l.key) { <button type="button" [class.on]="f.businessLine === l.key" (click)="f.businessLine = l.key">{{ l.label }}</button> }</div></div>
+            <div><span class="lbl">Business line</span><div class="seg">@for (l of lines; track l.key) { <button type="button" [class.on]="f.businessLine === l.key" (click)="setLine(l.key)">{{ l.label }}</button> }</div></div>
           </div>
           <div class="grid">
             <label class="wide"><span>Template name <span class="req">*</span></span><input [(ngModel)]="f.name" placeholder="e.g. Genset - hospital offer, Solar - residential" /></label>
@@ -88,6 +88,11 @@ const STYLES = [
             <label class="check"><input type="checkbox" [(ngModel)]="f.isDefault" /> Default for {{ typeOf(f.docType).label.toLowerCase() }} / {{ lineOf(f.businessLine).label }}</label>
             <label class="check"><input type="checkbox" [(ngModel)]="f.active" /> Active</label>
           </div>
+
+          @if (f.docType === 'QUOTATION' && f.showLetter) {
+            <label>Cover letter text<textarea rows="13" maxlength="5000" [(ngModel)]="f.letterText"></textarea></label>
+            <p class="hint">Leave an empty line between paragraphs. {{ '{capacity}' }}, {{ '{location}' }} and {{ '{client}' }} are filled in from each quotation. The signature (name, phone, email) is printed below it. New quotations start with this text. If you clear it, the built-in letter is used.</p>
+          }
 
           <div class="row" style="margin-top:8px"><h3>Sections ({{ f.sections.length }})</h3>
             @if (editable) { <button type="button" (click)="addSection()"><app-icon name="plus" [size]="16" /> Add section</button> }</div>
@@ -127,6 +132,7 @@ export class TemplatesComponent implements OnInit {
   types = VISIBLE_DOC_TYPES; lines = LINES; kinds = KINDS; styles = STYLES;
   lineOf = lineOf; typeOf = docTypeOf;
   rows: DocTemplate[] = [];
+  private letters: Record<string, string> = {};   // built-in cover letter per line
   typeF = 'QUOTATION'; lineF = '';
   error = ''; loaded = false;
   f: DocTemplate | null = null; formError = ''; busy = false;
@@ -135,7 +141,7 @@ export class TemplatesComponent implements OnInit {
   get shown() { return this.rows.filter(t => t.docType === this.typeF && (!this.lineF || t.businessLine === this.lineF)); }
   count(type: string) { return this.rows.filter(t => t.docType === type).length; }
 
-  ngOnInit() { this.load(); }
+  ngOnInit() { this.api.letters().subscribe({ next: l => (this.letters = l), error: () => {} }); this.load(); }
   load() {
     this.api.templates().subscribe({ next: r => { this.rows = r; this.loaded = true; }, error: e => { this.loaded = true; this.error = e.error?.message || 'Could not load templates'; } });
   }
@@ -143,12 +149,19 @@ export class TemplatesComponent implements OnInit {
   open(t?: DocTemplate) {
     this.formError = '';
     this.f = t
-      ? { ...t, pdfTitle: t.pdfTitle ?? '', description: t.description ?? '', sections: t.sections.map(s => ({ ...s, content: s.content ?? '' })) }
+      ? { ...t, letterText: t.letterText || this.letters[t.businessLine] || '', pdfTitle: t.pdfTitle ?? '', description: t.description ?? '', sections: t.sections.map(s => ({ ...s, content: s.content ?? '' })) }
       : { docType: this.typeF, businessLine: this.lineF || 'GENSET', name: '', isDefault: false, active: true, pdfTitle: '', showCover: this.typeF === 'QUOTATION',
-          showLetter: this.typeF === 'QUOTATION', showPrices: true, description: '',
+          showLetter: this.typeF === 'QUOTATION', letterText: this.letters[this.lineF || 'GENSET'] ?? '', showPrices: true, description: '',
           sections: [{ kind: 'BOM', title: 'Items', content: '', style: 'BULLETS', visible: true }, { kind: 'OFFER', title: 'Commercial offer', content: '', style: 'BULLETS', visible: true }] };
   }
   close() { if (this.editable && this.f && !confirm('Close without saving?')) return; this.f = null; }
+
+  /** Another line has another built-in letter: it is swapped as long as nobody changed the text. */
+  setLine(key: string) {
+    if (!this.f) return;
+    if (!this.f.letterText?.trim() || this.f.letterText === this.letters[this.f.businessLine]) this.f.letterText = this.letters[key] ?? '';
+    this.f.businessLine = key;
+  }
 
   addSection() { this.f?.sections.push({ kind: 'TEXT', title: 'New section', content: '', style: 'BULLETS', visible: true }); }
   move(i: number, dir: number) {

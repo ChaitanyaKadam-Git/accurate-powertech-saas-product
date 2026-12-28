@@ -18,7 +18,7 @@ public class DocTemplateController {
 
     record SectionIn(String kind, String title, String content, String style, Boolean visible) {}
     record Save(String docType, String businessLine, String name, Boolean isDefault, Boolean active, String pdfTitle,
-                Boolean showCover, Boolean showLetter, Boolean showPrices, String description, List<SectionIn> sections) {}
+                Boolean showCover, Boolean showLetter, String letterText, Boolean showPrices, String description, List<SectionIn> sections) {}
 
     @GetMapping
     public List<DocTemplate> list(@AuthenticationPrincipal AuthUser me, @RequestParam(required = false) String type, @RequestParam(required = false) String line) {
@@ -29,6 +29,10 @@ public class DocTemplateController {
                 .filter(t -> type == null || type.isBlank() || t.getDocType().equals(DocType.of(type).name()))
                 .filter(t -> line == null || line.isBlank() || t.getBusinessLine().equals(BusinessLine.of(line).name())).toList();
     }
+
+    /** The built-in cover letter of each business line: the editors show it as the starting text. */
+    @GetMapping("/letters")
+    public java.util.Map<String, String> letters() { return DefaultLetter.all(); }
 
     @GetMapping("/{id}")
     public DocTemplate get(@AuthenticationPrincipal AuthUser me, @PathVariable Long id) {
@@ -61,7 +65,7 @@ public class DocTemplateController {
         DocTemplate s = find(id, me);
         List<SectionIn> secs = s.getSections().stream().map(x -> new SectionIn(x.getKind(), x.getTitle(), x.getContent(), x.getStyle(), x.isVisible())).toList();
         return create(me, new Save(s.getDocType(), s.getBusinessLine(), s.getName() + " (copy)", false, true, s.getPdfTitle(), s.isShowCover(),
-                s.isShowLetter(), s.isShowPrices(), s.getDescription(), secs));
+                s.isShowLetter(), s.getLetterText(), s.isShowPrices(), s.getDescription(), secs));
     }
 
     /** Documents keep their own copy, so deleting a template changes nothing already made. The last one of a type and line stays. */
@@ -89,11 +93,13 @@ public class DocTemplateController {
                 .ifPresent(x -> { throw new ResponseStatusException(HttpStatus.CONFLICT, "A " + type.label.toLowerCase() + " template named \"" + name + "\" already exists for " + line.label); });
         List<SectionIn> secs = in.sections() == null ? List.of() : in.sections();
         if (secs.size() > 60) throw bad("A template can have at most 60 sections");
+        if (in.letterText() != null && in.letterText().length() > DefaultLetter.MAX_LENGTH) throw bad("The cover letter can have at most " + DefaultLetter.MAX_LENGTH + " characters");
         t.setDocType(type.name()); t.setBusinessLine(line.name()); t.setName(name);
         t.setActive(in.active() == null || in.active());
         t.setPdfTitle(trim(in.pdfTitle())); t.setDescription(trim(in.description()));
         t.setShowCover(in.showCover() == null || in.showCover());
         t.setShowLetter(in.showLetter() == null || in.showLetter());
+        t.setLetterText(DefaultLetter.own(in.letterText(), line));
         t.setShowPrices(in.showPrices() == null || in.showPrices());
         t.setUpdatedAt(Instant.now());
         t.getSections().clear();

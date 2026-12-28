@@ -18,6 +18,7 @@ The login page now has **Employee login** and **Admin login** tabs.
 - **New company accounts** from the sign-in page are off by default (`REGISTRATION_ENABLED=true` turns them on); the first
   Admin of an installation comes from `SEED_ADMIN_*`.
 - **Sign-in protection**: 10 wrong passwords for one email, or 30 from one IP address, block further attempts for 15 minutes.
+- **Cover letter**: the wording is edited per template (Masters › Templates) and per quotation; empty = the built-in letter (`DefaultLetter`).
 - **Document numbers** (QTN/PI/INV/ENQ) are unique per company: allocated under a lock and enforced by a unique index.
 - Every API call is checked on the server (`@Requires(module, right)` / `@AdminOnly`); the menus and buttons only mirror that.
 - Behind a proxy set `PROXY_HOPS` (default 1 = one nginx or ALB in front; 2 = ALB then nginx) so the IP in the log cannot be forged.
