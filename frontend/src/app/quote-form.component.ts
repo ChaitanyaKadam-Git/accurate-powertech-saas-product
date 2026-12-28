@@ -2,7 +2,7 @@ import { Component, inject, OnInit } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { FormArray, FormBuilder, FormControl, FormGroup, FormsModule, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { Observable } from 'rxjs';
+import { Observable, catchError, of } from 'rxjs';
 import { Api, CatalogEntry, Customer, DocTemplate, INVOICES_ENABLED, Item, LINES, Part, Product, QSection, Quote, Summary, approvalBadge, approvalLabel, docTypeOf, isUnapproved, lineOf } from './api';
 import { AuthService } from './auth';
 import { ImagePickerComponent } from './image-picker.component';
@@ -219,6 +219,10 @@ const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() 
             <label class="check"><input type="checkbox" formControlName="showLetter" /> Cover letter</label>
           }
         </div>
+        @if (!isInvoice && form.value.showLetter) {
+          <label>Cover letter text<textarea rows="13" maxlength="5000" formControlName="letterText"></textarea></label>
+          <p class="hint">Changes here are for this statement only. Leave an empty line between paragraphs. {{ '{capacity}' }}, {{ '{location}' }} and {{ '{client}' }} are filled in from this statement. The signature is printed below the letter. If you clear the text, the built-in letter is used.</p>
+        }
         <image-picker label="Cover page image for this statement (leave empty to use the company default)"
           [key]="form.value.coverImageKey" (keyChange)="form.patchValue({ coverImageKey: $event ?? '' })" />
         <details>
@@ -362,6 +366,7 @@ export class QuoteFormComponent implements OnInit {
     pdfTitle: '',
     showCover: true,
     showLetter: true,
+    letterText: '',
     enquiryId: null as number | null,
     customerId: null as number | null,
     refNo: '',
@@ -423,6 +428,14 @@ export class QuoteFormComponent implements OnInit {
     this.api.products().subscribe({ next: p => (this.products = p), error: () => (this.products = []) });
     // master parts first in the equipment suggestions, then items used in earlier statements
     this.api.parts().subscribe({ next: p => { this.masterParts = p; this.mergeCatalog(); }, error: () => (this.masterParts = []) });
+    // the letter field shows the built-in text when a statement has none of its own, so that text is needed first
+    this.api.letters().pipe(catchError(() => of({}))).subscribe(l => { this.letters = l; this.open(); });
+  }
+
+  /** The built-in cover letter per business line. */
+  private letters: Record<string, string> = {};
+
+  private open() {
     const p = this.route.snapshot.paramMap.get('id');
     if (!p) {
       this.api.list().subscribe(l => (this.previous = l));
@@ -438,6 +451,7 @@ export class QuoteFormComponent implements OnInit {
       this.rentalBillId = (q as any).rentalBillId ?? null;
       this.payTracked = (q as any).payStatus != null;
       this.form.patchValue(this.clean(rest));
+      this.setLetter(q.letterText);
       this.form.patchValue({ enquiryId: q.enquiryId ?? null, customerId: q.customerId ?? null });
       if (q.enquiryId) this.api.enquiry(q.enquiryId).subscribe({ next: d => (this.enquiryRef = d.enquiry.refNo ?? ''), error: () => (this.enquiryRef = '') });
       items.forEach(i => { this.items.push(this.newItem(i)); if (i.imageKey) this.loadPreview(i.imageKey); });
@@ -570,22 +584,27 @@ export class QuoteFormComponent implements OnInit {
   private loadTemplates() {
     this.api.templates().subscribe({
       next: t => { this.templates = t; this.useTemplate(this.defaultTemplate()); },
-      error: () => this.api.template(this.form.value.businessLine!).subscribe(s => this.setSections(s)),
+      error: () => { this.setLetter(); this.api.template(this.form.value.businessLine!).subscribe(s => this.setSections(s)); },
     });
+  }
+  /** Puts a letter into the form; without one, the built-in letter of the business line, so there is always text to edit. */
+  private setLetter(text?: string | null) {
+    this.form.controls.letterText.reset(text || this.letters[this.form.value.businessLine!] || '');
   }
   private defaultTemplate() { return this.lineTemplates.find(t => t.isDefault) ?? this.lineTemplates[0] ?? null; }
 
   /** Applies a template: its PDF options and a fresh copy of its sections. */
   private useTemplate(t: DocTemplate | null) {
-    if (!t) { this.api.template(this.form.value.businessLine!).subscribe(s => this.setSections(s)); return; }
+    if (!t) { this.setLetter(); this.api.template(this.form.value.businessLine!).subscribe(s => this.setSections(s)); return; }
     this.form.patchValue({ templateId: t.id!, pdfTitle: t.pdfTitle ?? '', showCover: t.showCover, showLetter: t.showLetter, showItemPrices: t.showPrices });
+    this.setLetter(t.letterText);
     this.api.template(t.businessLine, t.docType, t.id).subscribe(s => this.setSections(s));
   }
 
   pickTemplate(id: number) {
     const t = this.templates.find(x => x.id === id);
     if (!t) return;
-    if (this.sections.dirty && !confirm('Switch the template? The PDF sections are replaced with the sections of that template.')) return;
+    if ((this.sections.dirty || this.form.controls.letterText.dirty) && !confirm('Switch the template? The PDF sections and the cover letter are replaced with those of that template.')) return;
     this.useTemplate(t);
   }
 
@@ -651,8 +670,8 @@ export class QuoteFormComponent implements OnInit {
   /** New statement only: switching the line reloads its standard sections and the line's capacity and GST defaults. */
   setLine(key: string) {
     if (key === this.form.value.businessLine) return;
-    const touched = this.sections.dirty || this.items.length > 0;
-    if (touched && !confirm('Switch the business line? The PDF sections are replaced with the standard text of that line. Items and client details stay.')) return;
+    const touched = this.sections.dirty || this.form.controls.letterText.dirty || this.items.length > 0;
+    if (touched && !confirm('Switch the business line? The PDF sections and the cover letter are replaced with the standard text of that line. Items and client details stay.')) return;
     const l = lineOf(key);
     this.form.patchValue({ businessLine: l.key, gstPercent: l.gst, capacityKw: l.capacity });
     this.useTemplate(this.defaultTemplate());
@@ -709,6 +728,7 @@ export class QuoteFormComponent implements OnInit {
         businessLine: q.businessLine || 'SOLAR', gstPercent: q.gstPercent, capacityKw: q.capacityKw, showItemPrices: q.showItemPrices, coverImageKey: q.coverImageKey,
         signatoryName: q.signatoryName, signatoryTitle: q.signatoryTitle, signatoryPhone: q.signatoryPhone, signatoryEmail: q.signatoryEmail,
       }));
+      this.setLetter(q.letterText);
       this.setSections(q.sections);
       this.items.clear();
       q.items.forEach(i => { this.items.push(this.newItem(i)); if (i.imageKey) this.loadPreview(i.imageKey); });

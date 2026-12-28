@@ -27,7 +27,7 @@ export const VISIBLE_DOC_TYPES = INVOICES_ENABLED ? DOC_TYPES : DOC_TYPES.filter
 export interface TemplateSection { id?: number; position?: number; kind: string; title: string; content: string; style: string; visible: boolean; }
 export interface DocTemplate {
   id?: number; docType: string; businessLine: string; name: string; isDefault: boolean; active: boolean; pdfTitle: string;
-  showCover: boolean; showLetter: boolean; showPrices: boolean; description: string; sections: TemplateSection[]; updatedAt?: string;
+  showCover: boolean; showLetter: boolean; letterText?: string | null; showPrices: boolean; description: string; sections: TemplateSection[]; updatedAt?: string;
 }
 
 /** Customer flow stages, in order (server: EnquiryStage). */
@@ -84,7 +84,7 @@ export interface QSection {
 }
 export interface Quote extends Approval {
   readonly submittedAt?: string | null; readonly submittedByName?: string | null; readonly decidedAt?: string | null; readonly decidedByName?: string | null; readonly decisionNote?: string | null;
-  id?: number; sourceId?: number | null; poNo?: string; dueDate?: string | null; templateId?: number | null; pdfTitle?: string; showCover?: boolean; showLetter?: boolean;
+  id?: number; sourceId?: number | null; poNo?: string; dueDate?: string | null; templateId?: number | null; pdfTitle?: string; showCover?: boolean; showLetter?: boolean; letterText?: string | null;
   businessLine: string; enquiryId?: number | null; customerId?: number | null; refNo: string; quoteDate: string; clientName: string; clientAddress: string;
   contactPerson: string; phone: string; projectLocation: string; capacityKw: number; gstPercent: number;
   showItemPrices: boolean; sections: QSection[];
@@ -307,6 +307,8 @@ export class Api {
     if (line) params['line'] = line;
     return this.http.get<DocTemplate[]>('/api/templates', { params });
   }
+  /** The built-in cover letter per business line. */
+  letters() { return this.http.get<Record<string, string>>('/api/templates/letters'); }
   saveTemplate(t: DocTemplate) { return t.id ? this.http.put<DocTemplate>(`/api/templates/${t.id}`, t) : this.http.post<DocTemplate>('/api/templates', t); }
   cloneTemplate(id: number) { return this.http.post<DocTemplate>(`/api/templates/${id}/clone`, {}); }
   deleteTemplate(id: number) { return this.http.delete(`/api/templates/${id}`); }

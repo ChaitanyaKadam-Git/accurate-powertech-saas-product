@@ -1,6 +1,8 @@
 package com.saas.quote;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -110,6 +112,27 @@ class QuotationPdfRendererTest {
     @Test void onlyAnUnapprovedQuotationCarriesTheDraftMark() throws Exception {
         assertTrue(text(quote("SOLAR", "30", "8.9"), true).contains("DRAFT"), "draft mark");
         assertFalse(text(quote("SOLAR", "30", "8.9"), false).contains("DRAFT"), "no mark on the final PDF");
+    }
+
+    @Test void theBuiltInLetterIsPrintedWhenTheQuotationHasNoOwnText() throws Exception {
+        String t = text(quote("SOLAR", "30", "8.9"));
+        assertTrue(t.contains("Dear Sir, We thank you for showing your interest and giving us the opportunity to submit our proposal for developing a 30 kWp (DC) grid-tied rooftop solar system at Mulshi, Pune, Maharashtra. As desired,"), "solar letter");
+        assertTrue(text(quote("GENSET", "62.5", "18")).contains("our offer for a 62.5 kVA diesel generator set for your requirement at Mulshi, Pune, Maharashtra. Please find enclosed"), "genset letter");
+    }
+
+    @Test void theQuotationsOwnLetterReplacesTheBuiltInOne() throws Exception {
+        Quotation q = quote("SOLAR", "30", "8.9");
+        q.setLetterText("Dear Madam,\n\nOur offer to {client} for {capacity} kWp at {location}.\n\nWe also offer 5 years of free service.\n\nWith regards,");
+        String t = text(q);
+        assertTrue(t.contains("Dear Madam, Our offer to M/s. Intact Automation Pvt. Ltd. for 30 kWp at Mulshi, Pune, Maharashtra. We also offer 5 years of free service. With regards, Parikshit Dravid"), "own letter, then the signature");
+        assertFalse(t.contains("Dear Sir") || t.contains("Yours faithfully"), "nothing left of the built-in letter");
+    }
+
+    @Test void onlyChangedLetterTextIsStored() {
+        assertNull(DefaultLetter.own(null, BusinessLine.SOLAR));
+        assertNull(DefaultLetter.own("  \n ", BusinessLine.SOLAR));
+        assertNull(DefaultLetter.own(DefaultLetter.of(BusinessLine.SOLAR).replace("\n", "\r\n") + "\n", BusinessLine.SOLAR));
+        assertEquals("Dear Madam,\n\nHello", DefaultLetter.own("Dear Madam,\r\n\r\nHello\n", BusinessLine.SOLAR));
     }
 
     private Quotation rental() {

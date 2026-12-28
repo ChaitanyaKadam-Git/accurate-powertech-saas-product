@@ -357,6 +357,8 @@ public class QuotationController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Capacity cannot be negative");
         if (in.getGstPercent() != null && in.getGstPercent().signum() < 0)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "GST cannot be negative");
+        if (in.getLetterText() != null && in.getLetterText().length() > DefaultLetter.MAX_LENGTH)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The cover letter can have at most " + DefaultLetter.MAX_LENGTH + " characters");
         validateItems(in);
         if (in.isRental()) validateRental(in);
     }
@@ -402,6 +404,7 @@ public class QuotationController {
         t.setPdfTitle(blank(in.getPdfTitle()) ? null : in.getPdfTitle().trim());
         t.setShowCover(in.isShowCover());
         t.setShowLetter(in.isShowLetter());
+        t.setLetterText(DefaultLetter.own(in.getLetterText(), BusinessLine.of(in.getBusinessLine())));
         t.setPoNo(blank(in.getPoNo()) ? null : in.getPoNo().trim());
         t.setDueDate(in.getDueDate());
         t.setRefNo(blank(in.getRefNo()) ? null : in.getRefNo().trim());

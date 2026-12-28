@@ -459,7 +459,6 @@ public class QuotationPdfRenderer {
     private void letter(Document d, Quotation q, AppUser u) throws Exception {
         LocalDate date = q.getQuoteDate() == null ? LocalDate.now() : q.getQuoteDate();
         boolean gen = genset(q);
-        String unit = gen ? "kVA" : "kWp";
 
         PdfPTable top = table(2, 65f, 35f);
         PdfPCell ref = plain(new Phrase("Ref: " + s(q.getRefNo()), bodyB(10, NAVY)));
@@ -496,17 +495,9 @@ public class QuotationPdfRenderer {
         d.add(box);
 
         Font bf = body(11, TEXT);
-        d.add(para("Dear Sir,", bf, 16, 9));
-        if (gen) {
-            d.add(para("We thank you for your enquiry and the opportunity to submit our offer for a " + kw(q) + " kVA diesel generator set for your requirement at " + s(q.getProjectLocation()) + ".", bf, 16, 9));
-            d.add(para("Please find enclosed our techno-commercial offer, covering the genset specification, bill of material, commercial terms and our scope of service.", bf, 16, 9));
-            d.add(para("We look forward to your valued order and assure you of our best services at all times.", bf, 16, 9));
-        } else {
-            d.add(para("We thank you for showing your interest and giving us the opportunity to submit our proposal for developing a " + kw(q) + " " + unit + " (DC) grid-tied rooftop solar system at " + s(q.getProjectLocation()) + ".", bf, 16, 9));
-            d.add(para("As desired, we are sending across our offer for design, engineering, procurement, supply, commissioning and testing of the complete system on a total turnkey basis.", bf, 16, 9));
-            d.add(para("We look forward to your positive response and to the opportunity of developing a solar photovoltaic power project for your esteemed organisation.", bf, 16, 9));
-        }
-        d.add(para("Thanking you,\nYours faithfully,", bf, 16, 22));
+        String wording = blank(q.getLetterText()) ? DefaultLetter.of(BusinessLine.of(q.getBusinessLine())) : q.getLetterText();
+        String[] paragraphs = fill(wording, q).strip().split("\\R\\s*\\R");       // an empty line starts a new paragraph
+        for (int i = 0; i < paragraphs.length; i++) d.add(para(paragraphs[i], bf, 16, i == paragraphs.length - 1 ? 22 : 9));
 
         String name = pick(q.getSignatoryName(), u.getSignatoryName()), title = pick(q.getSignatoryTitle(), u.getSignatoryTitle());
         String phone = pick(q.getSignatoryPhone(), u.getSignatoryPhone()), mail = pick(q.getSignatoryEmail(), u.getSignatoryEmail());

@@ -24,6 +24,7 @@ public class DocTemplate {
     private String pdfTitle;              // big title on the cover / top of the document; empty = the built-in title
     private boolean showCover = true;     // quotations: cover page with image
     private boolean showLetter = true;    // quotations: cover letter page
+    @Column(columnDefinition = "TEXT") private String letterText;   // wording of the cover letter; empty = the built-in letter
     private boolean showPrices = true;    // item prices in the bill of material
     @Column(length = 600) private String description;
     @JsonIgnore private Long createdBy;

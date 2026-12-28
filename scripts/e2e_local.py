@@ -128,6 +128,18 @@ check("making it default moves the default", [t["name"] for t in tl if t["isDefa
 s, sec = call("GET", "/quotations/template", ADMIN, params={"line": "SOLAR"})
 check("new solar statement now starts from the new default", [x["title"] for x in sec] == ["Why solar", "Items", "Price"])
 call("PUT", f"/templates/{qs['id']}", ADMIN, {**qs, "isDefault": True})
+s, letters = call("GET", "/templates/letters", ADMIN)
+check("built-in cover letter for both lines", s == 200 and set(letters) == {"SOLAR", "GENSET"} and all(x.startswith("Dear Sir,") for x in letters.values()), (s, letters))
+check("templates start without a letter of their own", qs["letterText"] is None)
+own_letter = "Dear Madam,\n\nOur offer for {capacity} kWp.\n\nWith regards,"
+s, up = call("PUT", f"/templates/{t2['id']}", ADMIN, {**t2, "isDefault": False, "letterText": own_letter})
+check("template keeps its own cover letter", s == 200 and up["letterText"] == own_letter, (s, up))
+s, cp = call("POST", f"/templates/{t2['id']}/clone", ADMIN)
+check("duplicated template has the same cover letter", s == 200 and cp["letterText"] == own_letter, (s, cp))
+call("DELETE", f"/templates/{cp['id']}", ADMIN)
+s, up = call("PUT", f"/templates/{t2['id']}", ADMIN, {**t2, "isDefault": False, "letterText": letters["SOLAR"]})
+check("an unchanged built-in letter is not stored", s == 200 and up["letterText"] is None, (s, up))
+check("cover letter over 5000 characters refused", call("PUT", f"/templates/{t2['id']}", ADMIN, {**t2, "letterText": "x" * 5001})[0] == 400)
 check("inactive default refused", call("PUT", f"/templates/{qs['id']}", ADMIN, {**qs, "isDefault": True, "active": False})[0] == 400)
 check("last template of a type+line cannot be deleted", call("DELETE", f"/templates/{pi['id']}", ADMIN)[0] == 400)
 s, cl = call("POST", f"/templates/{t2['id']}/clone", ADMIN)
@@ -1938,6 +1950,18 @@ body.update({"quoteDate": iso(td - _dt.timedelta(days=40)), "dueDate": None})
 s, up = call("PUT", f"/quotations/{nInv['id']}", ADMIN, body)
 row = next((r for r in dues()[1]["rows"] if r["invoiceId"] == nInv["id"]), None)
 check("a sale invoice without a due date counts days overdue from its invoice date", s == 200 and row is not None and row["daysOverdue"] == 40, (s, row))
+
+# ---------------------------------------------------------------- cover letter of one quotation
+print("\n== Cover letter of a quotation")
+base_q = {"clientName": "Letter Test", "businessLine": "SOLAR", "capacityKw": 10, "gstPercent": 8.9, "items": [], "sections": []}
+s, lq = call("POST", "/quotations", ADMIN, {**base_q, "letterText": own_letter})
+check("quotation keeps its own cover letter", s == 200 and lq["letterText"] == own_letter, (s, lq))
+s, lc = call("POST", f"/quotations/{lq['id']}/clone", ADMIN)
+check("duplicated quotation has the same cover letter", s == 200 and lc["letterText"] == own_letter, (s, lc))
+s, up = call("PUT", f"/quotations/{lq['id']}", ADMIN, {**lq, "letterText": ""})
+check("clearing it goes back to the built-in letter", s == 200 and up["letterText"] is None, (s, up))
+check("quotation cover letter over 5000 characters refused", call("POST", "/quotations", ADMIN, {**base_q, "letterText": "x" * 5001})[0] == 400)
+for x in (lc, lq): call("DELETE", f"/quotations/{x['id']}", ADMIN)
 
 ok = sum(1 for r in results if r[0]); bad = [r for r in results if not r[0]]
 print(f"\n{ok}/{len(results)} checks passed")
